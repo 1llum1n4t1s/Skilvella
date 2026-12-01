@@ -8,40 +8,58 @@ Search, edit, tag, publish, and restore skills, with conflict and error checks. 
 
 ## Getting started
 
-Run [SkilvellaApp-win-Setup.exe](https://skilvella.kagayoi.com/SkilvellaApp-win-Setup.exe). Or get [Windows x64](https://skilvella.kagayoi.com/portable/Skilvella-windows-x86_64.zip) or [Mac Apple Silicon](https://skilvella.kagayoi.com/portable/Skilvella-macos-aarch64.tar.gz). Open the manager at [http://127.0.0.1:7465/](http://127.0.0.1:7465/). See [Installation](docs/readme/installation.md); for Linux or source builds, the [development guide](docs/DEVELOPMENT.md).
+Run [SkilvellaApp-win-Setup.exe](https://skilvella.kagayoi.com/SkilvellaApp-win-Setup.exe). Or get [Windows x64](https://skilvella.kagayoi.com/portable/Skilvella-windows-x86_64.zip) or [Mac Apple Silicon](https://skilvella.kagayoi.com/portable/Skilvella-macos-aarch64.tar.gz). Verify packages with [`SHA256SUMS.txt`](https://skilvella.kagayoi.com/portable/SHA256SUMS.txt); portable versions up to 1.1.8 need one manual download. Setup starts at sign-in; quit an old ZIP version from its tray icon before installing. For Linux or source builds, see the [development guide](docs/DEVELOPMENT.md).
+
+Open [http://127.0.0.1:7465/](http://127.0.0.1:7465/) or click the tray / menu bar icon (right-click for "Check for updates", "Restart service", "Quit"). Use `--no-tray` without a display.
 
 ## Managing your library
 
-Add folders with "+ Add folder"; files are never moved. See [Managing your library](docs/readme/library-management.md), [folder registration](docs/readme/library-folder-registration.md), [skill discovery](docs/readme/library-skill-discovery.md), [publishing to MCP](docs/readme/library-skill-publication.md), [usage modes and bulk changes](docs/readme/usage-modes-and-bulk.md).
+Folders are on the left, skills on the right. On first launch `~/.agents/skills`, `$CODEX_HOME/skills`, or `~/.codex/skills` is registered. "+ Add folder" registers a folder as is; files are never moved, and overlapping folders are refused. `SKILL.md` is found recursively (skipping links, `.git`, `node_modules`, `target`, `.work`). If you move a folder, use "Change folder location"; "Stop managing" never deletes files.
+
+New readable skills are published to MCP; change it in the "Status" column. Edits save to the real file, and external edits are watched. Fix problems from "Read errors". Missing skills keep their registrations under "Missing".
 
 <a id="app-updates"></a>
 
 ## App updates
 
-Setup updates automatically: [App updates](docs/readme/app-updates.md), [Portable updates](docs/readme/portable-updates.md), [Setup migration](docs/readme/setup-migration.md).
+Setup checks at startup and every 24 hours and applies updates at the next start; turn it off under "Settings" → "App updates". Portable Windows/Mac versions update with "Install update" after SHA-256 verification and restart with the same arguments; reconnect MCP clients.
 
 <a id="mcp-connection"></a>
 
 ## MCP connection
 
-Register `http://127.0.0.1:7465/mcp` with a Streamable HTTP client (read-only). See [MCP connection](docs/readme/mcp-connection.md).
+Register `http://127.0.0.1:7465/mcp` with a Streamable HTTP client (read-only).
+
+| Tool | Purpose |
+| --- | --- |
+| `search_skills` | Search published skills |
+| `load_skill` | Get `SKILL.md` and its reference list by ID; continue with `next` until null |
+| `read_skill_file` | Get reference text by line; continue with the returned `next` |
+
+To avoid double loading, keep skills outside agents' standard discovery paths.
 
 ## Automatic selection and command suggestions
 
-Sync invocation entries to six clients from "Settings": [overview](docs/readme/invocation-entries.md), [per-client entries](docs/readme/client-entry-sync.md), [linked entries](docs/readme/client-link-entries.md), [cleanup and errors](docs/readme/entry-sync-maintenance.md), [Claude Code frontmatter carry-over](docs/readme/claude-frontmatter-carryover.md), [body embedding for `context: fork`](docs/readme/fork-body-embedding.md).
+Under "Settings" → "Invocation entry sync", choose Codex, Claude Code, Grok, Cursor, GitHub Copilot, or Devin. Per skill, choose "Usage": Search only (default), Command suggestions only, Automatic selection only, or both. The command (`$name` for Codex, `/name` elsewhere) is shown in the list; bulk changes work per selection or per source.
+
+Entries live under each client's folder (such as `~/.claude/skilvella/skills`), linked into `skills` where needed. Same-name skills are never overwritten; conflicts show as sync errors. The Claude Code entry carries safe frontmatter (`context: fork`, `agent`, `model`, `effort`, …), and a `context: fork` skill embeds its body unless it uses `!` commands or `CLAUDE_SKILL_DIR`. Disabling sync removes only Skilvella's entries.
 
 <a id="display-settings"></a>
 
 ## Display settings
 
-Display names, nine languages, and theme. See [Display settings](docs/readme/display-settings.md).
+Change folder display names, the language (automatic or one of nine), and the theme. CLI and tray follow `SKILVELLA_LANGUAGE`, then the locale.
 
 ## Data and backups
 
-Locations and backup steps: [Data and backups](docs/readme/data-and-backups.md).
+Data lives in `%LOCALAPPDATA%\Skilvella`, `~/Library/Application Support/Skilvella`, or `~/.local/share/skilvella`. `library.sqlite3` holds tags, publication, and history; skill files stay in your folders. Quit Skilvella and copy both to back up.
 
 ## Options and troubleshooting
 
-Run `skilvella --help`. See [Options and troubleshooting](docs/readme/troubleshooting.md) and [Tray and service](docs/readme/tray-and-service.md).
+```sh
+skilvella --data-dir /absolute/path --port 7465 --no-watch
+```
+
+If the port is busy, quit the other process or use `--port`. Connections are limited to `127.0.0.1`. Run `skilvella --help` for all options.
 
 The license is [MIT](LICENSE). To contribute, see the [development guide](docs/DEVELOPMENT.md), the [design](DESIGN.md), and the [contributor guidelines](AGENTS.md).
