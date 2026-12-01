@@ -195,6 +195,8 @@ pub struct RepositoryGroup {
     pub missing: usize,
     pub available: usize,
     pub unknown: bool,
+    /// リポジトリを開けるhttp(s) URL。取得できない取得元ではNone。
+    pub url: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]

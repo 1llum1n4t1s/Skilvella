@@ -1742,6 +1742,8 @@ struct DetailPage {
     codex: CodexSyncSettings,
     source_label: String,
     library_url: String,
+    /// スキルの取得元リポジトリを開けるURL（取得できないときはNone）。
+    repository_link: Option<String>,
     detail: SkillDetail,
     /// 呼び出しコマンド（クライアント名, コマンド）。入口を生成できない場合は空。
     commands: Vec<(String, String)>,
@@ -1796,11 +1798,12 @@ async fn detail_page(
         .run(move |lib| {
             let detail = lib.detail(&key, false)?;
             let source_label = lib.source_label(&detail.summary.source)?;
-            let library_url = match lib.repository_selection(&detail.summary) {
-                Ok(selection) => {
-                    repository_url(&selection.repository_source, &selection.repository)
-                }
-                Err(_) => folder_url(&detail.summary.source),
+            let (library_url, repository_link) = match lib.repository_selection(&detail.summary) {
+                Ok(selection) => (
+                    repository_url(&selection.repository_source, &selection.repository),
+                    lib.repository_url(&selection.repository_source, &selection.repository),
+                ),
+                Err(_) => (folder_url(&detail.summary.source), None),
             };
             let codex = lib.sync_summary()?;
             let clients = lib.enabled_clients()?;
@@ -1823,6 +1826,7 @@ async fn detail_page(
                 source_label,
                 codex,
                 library_url,
+                repository_link,
                 commands,
                 !clients.is_empty(),
                 automatic_only_hidden,
@@ -1836,6 +1840,7 @@ async fn detail_page(
             source_label,
             codex,
             library_url,
+            repository_link,
             commands,
             clients_enabled,
             automatic_only_hidden,
@@ -1856,6 +1861,7 @@ async fn detail_page(
                     codex,
                     source_label,
                     library_url,
+                    repository_link,
                     detail,
                     commands,
                     clients_enabled,

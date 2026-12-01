@@ -970,3 +970,214 @@ async fn repository_selection_scopes_search_counts_and_pagination() {
     let normal = get(&format!("skills/{normal_id}")).send().await.unwrap();
     assert_eq!(normal.status(), reqwest::StatusCode::OK);
 }
+
+fn write_skill(dir: std::path::PathBuf, name: &str) {
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("SKILL.md"),
+        format!("---\nname: {name}\ndescription: {name} skill\n---\nBody"),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn repository_link_comes_from_gitmodules_or_origin_and_is_hidden_without_url() {
+    let root = common::isolated_root("repository-link");
+    let source = root.join("source");
+    write_skill(source.join("sub/s"), "sub-skill");
+    write_skill(source.join("plain/s"), "plain-skill");
+    write_skill(source.join("nourl/s"), "nourl-skill");
+    write_skill(source.join("local/s"), "local-skill");
+    fs::write(source.join("sub/.git"), "gitdir: ../.git/modules/sub\n").unwrap();
+    fs::write(
+        source.join(".gitmodules"),
+        "[submodule \"sub\"]\n\tpath = sub\n\turl = git@github.com:owner/sub.git\n",
+    )
+    .unwrap();
+    fs::create_dir_all(source.join("plain/.git")).unwrap();
+    fs::write(
+        source.join("plain/.git/config"),
+        "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://user:secret@example.com/o/plain.git\n",
+    )
+    .unwrap();
+    fs::create_dir_all(source.join("nourl/.git")).unwrap();
+    fs::create_dir_all(source.join("local/.git")).unwrap();
+    fs::write(
+        source.join("local/.git/config"),
+        "[remote \"origin\"]\n\turl = ../elsewhere.git\n",
+    )
+    .unwrap();
+    let library = Library::open_for_user(&root.join("data"), &root.join("home"), None).unwrap();
+    library.add_source("test", &source).unwrap();
+    let id = |q: &str| {
+        library
+            .search(
+                SearchQuery {
+                    q: q.into(),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap()
+            .skills[0]
+            .id
+            .clone()
+    };
+    let (sub, plain, nourl, local) = (
+        id("sub-skill"),
+        id("plain-skill"),
+        id("nourl-skill"),
+        id("local-skill"),
+    );
+    let state = AppState::new(library);
+    let server = common::HttpServer::start(state).await;
+    let client = Client::new();
+    let page = |path: String| {
+        let client = client.clone();
+        let url = format!("{}/{path}", server.base);
+        async move { client.get(url).send().await.unwrap().text().await.unwrap() }
+    };
+    let link = |url: &str| {
+        format!("href=\"{url}\" target=\"_blank\" rel=\"noopener noreferrer\">リポジトリを開く")
+    };
+    let all = page(String::new()).await;
+    assert!(all.contains(&link("https://github.com/owner/sub")));
+    assert!(all.contains(&link("https://example.com/o/plain")));
+    assert!(!all.contains("secret"));
+    for (repository, url) in [
+        ("sub", "https://github.com/owner/sub"),
+        ("plain", "https://example.com/o/plain"),
+    ] {
+        let filtered = page(format!("?repository_source=test&repository={repository}")).await;
+        assert!(filtered.contains(&link(url)), "{repository}");
+    }
+    for (skill, url) in [
+        (&sub, "https://github.com/owner/sub"),
+        (&plain, "https://example.com/o/plain"),
+    ] {
+        assert!(page(format!("skills/{skill}")).await.contains(&link(url)));
+    }
+    for (repository, skill) in [("nourl", &nourl), ("local", &local)] {
+        let filtered = page(format!("?repository_source=test&repository={repository}")).await;
+        assert!(filtered.contains("repository=") && !filtered.contains("リポジトリを開く"));
+        assert!(
+            !page(format!("skills/{skill}"))
+                .await
+                .contains("リポジトリを開く")
+        );
+    }
+}
+
+fn file_link(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    return std::os::windows::fs::symlink_file(target, link);
+}
+
+fn origin_config(url: &str) -> String {
+    format!("[remote \"origin\"]\n\turl = {url}\n")
+}
+
+fn submodule_config(url: &str) -> String {
+    format!("[submodule \"sub\"]\n\tpath = sub\n\turl = {url}\n")
+}
+
+#[test]
+fn repository_url_ignores_linked_config_and_gitdir_outside_the_source() {
+    let root = common::isolated_root("repository-url-unsafe");
+    let source = root.join("source");
+    let outside = root.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(
+        outside.join("config"),
+        origin_config("https://example.com/o/outside"),
+    )
+    .unwrap();
+    fs::write(
+        outside.join("modules"),
+        submodule_config("https://example.com/o/linked"),
+    )
+    .unwrap();
+    for name in ["sub", "cfg"] {
+        write_skill(source.join(name).join("s"), &format!("{name}-skill"));
+    }
+    fs::create_dir_all(source.join("sub/.git")).unwrap();
+    fs::write(
+        source.join("sub/.git/config"),
+        origin_config("https://example.com/o/real"),
+    )
+    .unwrap();
+    fs::create_dir_all(source.join("cfg/.git")).unwrap();
+    let linked = file_link(&outside.join("modules"), &source.join(".gitmodules"))
+        .and_then(|()| file_link(&outside.join("config"), &source.join("cfg/.git/config")));
+    if linked.is_err() {
+        eprintln!("skipped: cannot create file symlinks in this environment");
+        return;
+    }
+    let library = Library::open_for_user(&root.join("data"), &root.join("home"), None).unwrap();
+    library.add_source("test", &source).unwrap();
+    assert_eq!(
+        library.repository_url("test", "sub").as_deref(),
+        Some("https://example.com/o/real")
+    );
+    assert_eq!(library.repository_url("test", "cfg"), None);
+}
+
+#[test]
+fn repository_url_ignores_gitdir_outside_the_source() {
+    let root = common::isolated_root("repository-url-escape");
+    let source = root.join("source");
+    let outside = root.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(
+        outside.join("config"),
+        origin_config("https://example.com/o/outside"),
+    )
+    .unwrap();
+    write_skill(source.join("escape/s"), "escape-skill");
+    fs::write(source.join("escape/.git"), "gitdir: ../../outside\n").unwrap();
+    write_skill(source.join("inside/s"), "inside-skill");
+    fs::write(source.join("inside/.git"), "gitdir: ../.modules/inside\n").unwrap();
+    fs::create_dir_all(source.join(".modules/inside")).unwrap();
+    fs::write(
+        source.join(".modules/inside/config"),
+        origin_config("https://example.com/o/inside"),
+    )
+    .unwrap();
+    let library = Library::open_for_user(&root.join("data"), &root.join("home"), None).unwrap();
+    library.add_source("test", &source).unwrap();
+    assert_eq!(library.repository_url("test", "escape"), None);
+    assert_eq!(
+        library.repository_url("test", "inside").as_deref(),
+        Some("https://example.com/o/inside")
+    );
+}
+
+#[test]
+fn repository_url_is_kept_while_detection_fails_and_refreshed_after_reconnect() {
+    let root = common::isolated_root("repository-url-offline");
+    let source = root.join("source");
+    write_skill(source.join("sub/s"), "sub-skill");
+    fs::create_dir_all(source.join("sub/.git")).unwrap();
+    fs::write(
+        source.join(".gitmodules"),
+        submodule_config("https://example.com/o/first"),
+    )
+    .unwrap();
+    let library = Library::open_for_user(&root.join("data"), &root.join("home"), None).unwrap();
+    library.add_source("test", &source).unwrap();
+    let url = || library.repository_url("test", "sub");
+    assert_eq!(url().as_deref(), Some("https://example.com/o/first"));
+    fs::rename(&source, root.join("offline")).unwrap();
+    let _ = library.scan();
+    assert_eq!(url().as_deref(), Some("https://example.com/o/first"));
+    fs::rename(root.join("offline"), &source).unwrap();
+    fs::write(
+        source.join(".gitmodules"),
+        submodule_config("https://example.com/o/second"),
+    )
+    .unwrap();
+    library.scan().unwrap();
+    assert_eq!(url().as_deref(), Some("https://example.com/o/second"));
+}

@@ -1,4 +1,5 @@
 use crate::model::*;
+mod remote_url;
 mod codex_index {
     use super::{
         CONTENT_LIMIT, Library, atomic_write, parse, put, read_text, reject_links, revision,
@@ -3415,7 +3416,16 @@ impl Library {
         format!("repositories:{}:{}", source.alias, revision(&source.path))
     }
 
-    // .gitの内容やリンク先は読まず、直下のマーカーをスキル件数と独立に検出する。
+    fn repository_urls_key(source: &Source) -> String {
+        format!(
+            "repository_urls:{}:{}",
+            source.alias,
+            revision(&source.path)
+        )
+    }
+
+    // 直下のマーカーをスキル件数と独立に検出する。この関数は.gitの内容やリンク先を読まない。
+    // リモートURLの読み取りは保存時だけ `remote_url` が行い、登録フォルダー内のGit設定ファイルに限る。
     fn detect_repositories(root: &Path) -> Result<Vec<String>> {
         reject_links(root)?;
         let marker = |path: &Path| -> Result<bool> {
@@ -3453,8 +3463,14 @@ impl Library {
     }
 
     fn repository_roots(c: &Connection, source: &Source) -> Result<Vec<String>> {
+        Self::repository_roots_checked(c, source).map(|(roots, _)| roots)
+    }
+
+    /// 取得元の一覧と、今回の検出に成功したか（失敗時は保存済みの一覧）。
+    fn repository_roots_checked(c: &Connection, source: &Source) -> Result<(Vec<String>, bool)> {
         let saved: Option<Vec<String>> = setting_json(c, &Self::repository_cache_key(source))?;
         let detected = Self::detect_repositories(Path::new(&source.path));
+        let detected_ok = detected.is_ok();
         let detected_children = detected
             .as_ref()
             .is_ok_and(|roots| roots.iter().any(|root| root != "."));
@@ -3482,18 +3498,27 @@ impl Library {
         }
         roots.sort_by(|a, b| (a == ".").cmp(&(b == ".")).then(a.cmp(b)));
         roots.dedup();
-        Ok(roots)
+        Ok((roots, detected_ok))
     }
 
     // 起動・走査の既存操作ロック内だけで保存し、GETは書き込まない。
     fn refresh_repository_cache(&self, c: &Connection) -> Result<()> {
         for source in Self::source_rows_on(c)? {
-            if let Ok(roots) = Self::repository_roots(c, &source) {
+            if let Ok((roots, detected_ok)) = Self::repository_roots_checked(c, &source) {
                 put(
                     c,
                     &Self::repository_cache_key(&source),
                     &serde_json::to_string(&roots)?,
                 )?;
+                // 切断中は前回のURLを保持し、検出できたときだけ読み直す。
+                if detected_ok {
+                    let urls = remote_url::collect(Path::new(&source.path), &roots);
+                    put(
+                        c,
+                        &Self::repository_urls_key(&source),
+                        &serde_json::to_string(&urls)?,
+                    )?;
+                }
             }
         }
         Ok(())
@@ -3524,6 +3549,33 @@ impl Library {
             .unwrap_or_default()
     }
 
+    /// 保存済みの取得元URL（取得元の相対パス → 表示用URL）。保存が無い・壊れている場合は空。
+    fn repository_urls_on(
+        c: &Connection,
+        source: &Source,
+    ) -> std::collections::BTreeMap<String, String> {
+        setting_json::<std::collections::BTreeMap<String, String>>(
+            c,
+            &Self::repository_urls_key(source),
+        )
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, url)| remote_url::displayable(url))
+        .collect()
+    }
+
+    /// 取得元のリポジトリを開けるURL。保存済みの値だけを読み、ファイルは走査しない。
+    pub fn repository_url(&self, source: &str, repository: &str) -> Option<String> {
+        let c = self.connection().ok()?;
+        let source = Self::source_rows_on(&c)
+            .ok()?
+            .into_iter()
+            .find(|row| row.alias == source)?;
+        Self::repository_urls_on(&c, &source).remove(repository)
+    }
+
     fn repository_groups_on(c: &Connection) -> Result<(Vec<RepositoryGroup>, usize)> {
         let mut groups: std::collections::BTreeMap<(String, String), RepositoryGroup> =
             Default::default();
@@ -3531,6 +3583,7 @@ impl Library {
         for source in Self::source_rows_on(c)? {
             match Self::repository_roots(c, &source) {
                 Ok(repositories) => {
+                    let mut urls = Self::repository_urls_on(c, &source);
                     for repository in &repositories {
                         groups.insert(
                             (source.alias.clone(), repository.clone()),
@@ -3541,6 +3594,7 @@ impl Library {
                                 missing: 0,
                                 available: 0,
                                 unknown: false,
+                                url: urls.remove(repository),
                             },
                         );
                     }
@@ -3556,6 +3610,7 @@ impl Library {
                             missing: 0,
                             available: 0,
                             unknown: true,
+                            url: None,
                         },
                     );
                     roots.insert(source.alias, None);
@@ -3593,6 +3648,7 @@ impl Library {
                     missing: 0,
                     available: 0,
                     unknown: false,
+                    url: None,
                 });
             group.count += 1;
             group.missing += usize::from(missing);
