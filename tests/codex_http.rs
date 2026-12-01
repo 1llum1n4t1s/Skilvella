@@ -924,16 +924,19 @@ async fn skill_pages_show_invocation_commands_matching_exported_entries() {
         ("quiet", "quiet"),
         ("hidden", "hidden"),
     ];
+    // 同じ取得元の同名は階層の浅い1件だけが読み込まれるため、重複は別の取得元に置く。
     for (dir, name) in skills {
-        fs::create_dir_all(root.join("source").join(dir)).unwrap();
+        let folder = if dir == "dup2" { "source2" } else { "source" };
+        fs::create_dir_all(root.join(folder).join(dir)).unwrap();
         fs::write(
-            root.join("source").join(dir).join("SKILL.md"),
+            root.join(folder).join(dir).join("SKILL.md"),
             format!("---\nname: {name}\ndescription: Test {dir}\n---\nBody\n"),
         )
         .unwrap();
     }
     let library = Library::open_for_user(&root.join("data"), &home, None).unwrap();
     library.add_source("test", &root.join("source")).unwrap();
+    library.add_source("test2", &root.join("source2")).unwrap();
     let found = library.search(Default::default(), false).unwrap().skills;
     let id_of = |dir: &str| {
         found

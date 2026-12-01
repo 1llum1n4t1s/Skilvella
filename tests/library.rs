@@ -495,7 +495,11 @@ fn forget_missing_preserves_search_filters_and_ignores_page_bounds() {
     ] {
         ids.push(
             library
-                .create_skill("local", folder, &skill("日本語検索", body))
+                .create_skill(
+                    "local",
+                    folder,
+                    &skill(&format!("日本語検索 {folder}"), body),
+                )
                 .unwrap(),
         );
     }
@@ -890,7 +894,7 @@ fn invalid_missing_and_external_edit_conflicts_do_not_expose_content() {
 }
 #[test]
 fn literal_unicode_search_filters_and_path_boundaries() {
-    let (_base, library, source) = fixture();
+    let (base, library, source) = fixture();
     let id = id(&library);
     publish(&library, &id);
     for term in ["日本語", "日本", "仕事", "日本語検索 Description"] {
@@ -951,8 +955,17 @@ fn literal_unicode_search_filters_and_path_boundaries() {
         );
     }
     assert!(library.add_source("nested", &source.join("alpha")).is_err());
+    // 同じ取得元の同名スキルは作成を拒否し、別の取得元の同名は両方読み込む。
+    assert!(
+        library
+            .create_skill("local", "beta", &skill("日本語検索", "second"))
+            .is_err()
+    );
+    let other = base.join("other-source");
+    fs::create_dir_all(&other).unwrap();
+    library.add_source("other", &other).unwrap();
     let second = library
-        .create_skill("local", "beta", &skill("日本語検索", "second"))
+        .create_skill("other", "beta", &skill("日本語検索", "second"))
         .unwrap();
     // 新規スキルは走査で公開状態になる（以前は未公開で始まっていた）。
     assert!(library.detail(&second, false).unwrap().summary.published);
@@ -1686,4 +1699,358 @@ fn letter_case_only_folder_rename_keeps_one_row_and_its_unpublished_state() {
         assert_eq!(new.relative_path, "ALPHA/SKILL.md");
         assert!(new.published && !new.missing);
     }
+}
+
+fn write_skill(source: &std::path::Path, dir: &str, name: &str) {
+    fs::create_dir_all(source.join(dir)).unwrap();
+    fs::write(source.join(dir).join("SKILL.md"), skill(name, "body")).unwrap();
+}
+/// 指定した名前で一覧に出る行の相対パス（昇順）。
+fn paths_named(l: &Library, name: &str, published_only: bool) -> Vec<String> {
+    let mut paths: Vec<_> = l
+        .search(
+            SearchQuery {
+                limit: 100,
+                ..Default::default()
+            },
+            published_only,
+        )
+        .unwrap()
+        .skills
+        .into_iter()
+        .filter(|s| s.name == name)
+        .map(|s| s.relative_path)
+        .collect();
+    paths.sort();
+    paths
+}
+/// 不採用（`ignored`）の行のIDをDBから直接読む。
+fn ignored_ids(base: &std::path::Path) -> Vec<String> {
+    let db = rusqlite::Connection::open(base.join("data/library.sqlite3")).unwrap();
+    let mut statement = db
+        .prepare("SELECT id FROM skills WHERE ignored IS NOT NULL ORDER BY id")
+        .unwrap();
+    statement
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+const SIBLINGS: [&str; 3] = [
+    "pack/skills/rust-anything",
+    "pack/plugin/skills/rust-anything",
+    "pack/directory/skills/rust-anything",
+];
+
+#[test]
+fn same_name_siblings_load_only_the_shallowest_and_stay_hidden() {
+    let (base, library, source) = fixture();
+    for dir in SIBLINGS {
+        write_skill(&source, dir, "rust-anything");
+    }
+    assert_eq!(library.scan().unwrap().missing, 0);
+    let shallow = vec!["pack/skills/rust-anything/SKILL.md".to_owned()];
+    for published_only in [false, true] {
+        assert_eq!(
+            paths_named(&library, "rust-anything", published_only),
+            shallow
+        );
+    }
+    assert_eq!(ignored_ids(&base).len(), 2);
+    let sources = library.sources().unwrap();
+    assert_eq!((sources[0].skill_count, sources[0].error_count), (2, 0));
+    for status in ["missing", "duplicates", "error"] {
+        let query = SearchQuery {
+            status: status.into(),
+            ..Default::default()
+        };
+        assert_eq!(library.search(query, false).unwrap().total, 0, "{status}");
+    }
+    // 不採用の行は、公開切替・一括設定・読み取りのどれでも読み込まれない。
+    for id in ignored_ids(&base) {
+        assert!(library.set_published(&id, true).is_err());
+        assert!(library.detail(&id, false).is_err());
+        assert!(library.read_file(&id, "SKILL.md", 1, 10).is_err());
+        assert!(
+            library
+                .bulk_metadata(std::slice::from_ref(&id), Some(true), &[])
+                .is_err()
+        );
+        assert!(library.resolve_published_key(&id).is_err());
+    }
+    let winner = library
+        .search(SearchQuery::default(), true)
+        .unwrap()
+        .skills
+        .into_iter()
+        .find(|s| s.name == "rust-anything")
+        .unwrap();
+    library.set_published(&winner.id, false).unwrap();
+    library.set_published(&winner.id, true).unwrap();
+    library
+        .bulk_metadata(std::slice::from_ref(&winner.id), Some(true), &["t".into()])
+        .unwrap();
+    let revision = library.detail(&winner.id, false).unwrap().revision;
+    library
+        .save_content(&winner.id, &revision, &skill("rust-anything", "edited"))
+        .unwrap();
+    assert_eq!(paths_named(&library, "rust-anything", true), shallow);
+    assert_eq!(ignored_ids(&base).len(), 2);
+    // 同じ取得元に同名を作る操作は拒否する。
+    assert!(
+        library
+            .create_skill("local", "again", &skill("rust-anything", "x"))
+            .is_err()
+    );
+}
+
+#[test]
+fn same_depth_siblings_prefer_the_lexicographically_first_path() {
+    let (_base, library, source) = fixture();
+    write_skill(&source, "zeta", "twin");
+    write_skill(&source, "B", "twin");
+    write_skill(&source, "a", "twin");
+    library.scan().unwrap();
+    assert_eq!(paths_named(&library, "twin", false), ["a/SKILL.md"]);
+}
+
+#[test]
+fn removing_the_adopted_sibling_promotes_the_next_and_keeps_its_state() {
+    let (base, library, source) = fixture();
+    write_skill(&source, "deep/inner", "twin");
+    library.scan().unwrap();
+    let deep = library
+        .search(SearchQuery::default(), false)
+        .unwrap()
+        .skills
+        .into_iter()
+        .find(|s| s.name == "twin")
+        .unwrap();
+    library
+        .set_metadata(
+            &deep.id,
+            SkillMetadata {
+                tags: vec!["keep".into()],
+                category: "kept".into(),
+                published: false,
+            },
+        )
+        .unwrap();
+    write_skill(&source, "top", "twin");
+    library.scan().unwrap();
+    assert_eq!(paths_named(&library, "twin", false), ["top/SKILL.md"]);
+    assert_eq!(ignored_ids(&base), std::slice::from_ref(&deep.id));
+    fs::remove_dir_all(source.join("top")).unwrap();
+    // 削除した採用側だけが「見つからない」に数えられ、昇格した行は数えられない。
+    let report = library.scan().unwrap();
+    assert_eq!(report.missing, 1);
+    assert!(ignored_ids(&base).is_empty());
+    let promoted = library.detail(&deep.id, false).unwrap().summary;
+    assert!(!promoted.published && !promoted.missing);
+    assert_eq!(
+        (promoted.tags, promoted.category),
+        (vec!["keep".to_owned()], "kept".to_owned())
+    );
+    let present = library
+        .search(
+            SearchQuery {
+                status: "present".into(),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let present: Vec<_> = present.skills.iter().filter(|s| s.name == "twin").collect();
+    assert_eq!(present.len(), 1);
+    assert_eq!(present[0].relative_path, "deep/inner/SKILL.md");
+}
+
+#[test]
+fn bulk_publish_survives_a_rename_that_demotes_a_later_id() {
+    let (_base, library, source) = fixture();
+    write_skill(&source, "deep/inner", "first");
+    write_skill(&source, "top", "second");
+    library.scan().unwrap();
+    let id_of = |relative: &str| {
+        library
+            .search(SearchQuery::default(), false)
+            .unwrap()
+            .skills
+            .into_iter()
+            .find(|s| s.relative_path == relative)
+            .unwrap()
+            .id
+    };
+    let (top, deep) = (id_of("top/SKILL.md"), id_of("deep/inner/SKILL.md"));
+    // 外部の編集で浅い側が同じ名前になる。一括公開は先に浅い側を検証するが、全体は失敗しない。
+    fs::write(source.join("top/SKILL.md"), skill("first", "renamed")).unwrap();
+    library
+        .bulk_metadata(&[top, deep], Some(true), &[])
+        .unwrap();
+    assert_eq!(paths_named(&library, "first", false), ["top/SKILL.md"]);
+}
+
+/// 読めなかった範囲にある浅い採用行は、部分走査で深い同名の行に取って代わられない。
+#[test]
+fn unreadable_adopted_sibling_is_not_replaced_by_a_deeper_one() {
+    let (base, library, source) = fixture();
+    write_skill(&source, "grp/top", "twin");
+    write_skill(&source, "deep/inner/leaf", "twin");
+    library.scan().unwrap();
+    let hidden = ignored_ids(&base);
+    assert_eq!(hidden.len(), 1);
+    deny_listing(&source.join("grp"));
+    let scanned = library.scan();
+    // 凍結中の名前での作成は、作成後すぐ不採用になるため拒否する。
+    let created = library.create_skill("local", "again", &skill("twin", "x"));
+    allow_listing(&source.join("grp"));
+    assert!(scanned.unwrap().errors > 0, "the scan must be partial");
+    assert!(created.is_err());
+    assert_eq!(ignored_ids(&base), hidden);
+    assert_eq!(paths_named(&library, "twin", false), ["grp/top/SKILL.md"]);
+    // 読めるようになった次の走査で、通常の状態に戻る。
+    library.scan().unwrap();
+    assert_eq!(ignored_ids(&base), hidden);
+    let adopted = library
+        .search(SearchQuery::default(), false)
+        .unwrap()
+        .skills
+        .into_iter()
+        .find(|s| s.relative_path == "grp/top/SKILL.md")
+        .unwrap();
+    assert!(adopted.error.is_none() && !adopted.missing);
+}
+
+/// 消えた凍結行は、別の読めない範囲が残っていても凍結を続けず、深い同名の行が昇格する。
+#[test]
+fn vanished_frozen_row_does_not_stay_frozen_behind_another_unreadable_range() {
+    let (base, library, source) = fixture();
+    write_skill(&source, "grp/top", "twin");
+    write_skill(&source, "deep/inner/leaf", "twin");
+    write_skill(&source, "zz/x", "unrelated");
+    library.scan().unwrap();
+    deny_listing(&source.join("grp"));
+    let first = library.scan();
+    allow_listing(&source.join("grp"));
+    first.unwrap();
+    fs::remove_dir_all(source.join("grp")).unwrap();
+    deny_listing(&source.join("zz"));
+    let second = library.scan();
+    allow_listing(&source.join("zz"));
+    assert!(second.unwrap().errors > 0, "the scan must be partial");
+    assert!(ignored_ids(&base).is_empty());
+    let present = library
+        .search(
+            SearchQuery {
+                status: "present".into(),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let twins: Vec<_> = present.skills.iter().filter(|s| s.name == "twin").collect();
+    assert_eq!(twins.len(), 1);
+    assert_eq!(twins[0].relative_path, "deep/inner/leaf/SKILL.md");
+}
+
+#[cfg(windows)]
+fn deny_listing(path: &std::path::Path) {
+    let status = std::process::Command::new("icacls")
+        .arg(path)
+        .args(["/deny", "*S-1-1-0:(RD)"])
+        .output()
+        .unwrap()
+        .status;
+    assert!(status.success());
+}
+#[cfg(windows)]
+fn allow_listing(path: &std::path::Path) {
+    std::process::Command::new("icacls")
+        .arg(path)
+        .args(["/remove:d", "*S-1-1-0"])
+        .output()
+        .unwrap();
+}
+#[cfg(unix)]
+fn deny_listing(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+}
+#[cfg(unix)]
+fn allow_listing(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn invalid_shallow_sibling_does_not_suppress_a_valid_deeper_one() {
+    let (_base, library, source) = fixture();
+    fs::create_dir_all(source.join("top")).unwrap();
+    fs::write(source.join("top/SKILL.md"), "invalid frontmatter").unwrap();
+    write_skill(&source, "deep/inner", "twin");
+    library.scan().unwrap();
+    assert_eq!(
+        paths_named(&library, "twin", false),
+        ["deep/inner/SKILL.md"]
+    );
+    assert_eq!(library.sources().unwrap()[0].error_count, 1);
+}
+
+#[test]
+fn same_name_in_different_sources_stays_loaded_in_both() {
+    let (base, library, source) = fixture();
+    write_skill(&source, "one", "twin");
+    let other = base.join("other");
+    write_skill(&other, "two", "twin");
+    library.add_source("other", &other).unwrap();
+    library.scan().unwrap();
+    assert_eq!(paths_named(&library, "twin", false).len(), 2);
+    let query = SearchQuery {
+        status: "duplicates".into(),
+        ..Default::default()
+    };
+    assert_eq!(library.search(query, false).unwrap().total, 2);
+}
+
+#[test]
+fn nested_same_name_child_keeps_its_boundary_while_ignored() {
+    let (base, library, source) = fixture();
+    write_skill(&source, "group", "twin");
+    write_skill(&source, "group/child", "twin");
+    fs::write(source.join("group/child/secret.txt"), "child only").unwrap();
+    library.scan().unwrap();
+    assert_eq!(ignored_ids(&base).len(), 1);
+    let parent = library
+        .search(SearchQuery::default(), false)
+        .unwrap()
+        .skills
+        .into_iter()
+        .find(|s| s.name == "twin")
+        .unwrap();
+    assert!(
+        library
+            .read_file(&parent.id, "child/secret.txt", 1, 10)
+            .is_err()
+    );
+}
+
+#[test]
+fn opening_an_old_database_adds_the_column_and_resolves_existing_duplicates() {
+    let (base, library, source) = fixture();
+    for dir in SIBLINGS {
+        write_skill(&source, dir, "rust-anything");
+    }
+    library.scan().unwrap();
+    drop(library);
+    let path = base.join("data/library.sqlite3");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("ALTER TABLE skills DROP COLUMN ignored; UPDATE skills SET missing=0;")
+        .unwrap();
+    drop(db);
+    let reopened = Library::open(&base.join("data")).unwrap();
+    assert_eq!(
+        paths_named(&reopened, "rust-anything", false),
+        ["pack/skills/rust-anything/SKILL.md"]
+    );
+    assert_eq!(ignored_ids(&base).len(), 2);
 }

@@ -461,7 +461,13 @@ fn duplicate_reserved_and_invalid_names_receive_safe_distinct_commands() {
         ("reserved", "skilvella-search"),
         ("invalid", "日本語の名前"),
     ] {
-        let directory = base.join("source").join(directory);
+        // 同じ取得元の同名は1件だけが読み込まれるため、重複は別の取得元に置く。
+        let folder = if directory == "duplicate" {
+            "source2"
+        } else {
+            "source"
+        };
+        let directory = base.join(folder).join(directory);
         fs::create_dir_all(&directory).unwrap();
         fs::write(
             directory.join("SKILL.md"),
@@ -469,6 +475,7 @@ fn duplicate_reserved_and_invalid_names_receive_safe_distinct_commands() {
         )
         .unwrap();
     }
+    library.add_source("second", &base.join("source2")).unwrap();
     library.scan().unwrap();
     let skills = library
         .search(SearchQuery::default(), false)
@@ -988,12 +995,13 @@ fn unchanged_sync_state_is_not_rewritten() {
 fn detail_reports_duplicate_names() {
     let (base, library, id) = setup();
     assert!(!library.detail(&id, false).unwrap().summary.duplicate);
-    fs::create_dir_all(base.join("source/two")).unwrap();
+    fs::create_dir_all(base.join("source2/two")).unwrap();
     fs::write(
-        base.join("source/two/SKILL.md"),
+        base.join("source2/two/SKILL.md"),
         "---\nname: original\ndescription: Another skill\n---\nbody\n",
     )
     .unwrap();
+    library.add_source("second", &base.join("source2")).unwrap();
     library.scan().unwrap();
     let detail = library.detail(&id, false).unwrap();
     assert!(detail.summary.error.is_none() && !detail.summary.missing);
@@ -1612,4 +1620,46 @@ fn non_fork_claude_entries_and_other_clients_keep_the_legacy_bytes() {
     );
     assert_eq!(grok_entry_text(&base), grok_plain);
     assert!(!grok_entry_text(&base).contains("PRIVATE ORIGINAL BODY"));
+}
+
+/// 同じ取得元の同名スキルは階層の浅い1件だけが入口になり、接尾辞を付けない。
+#[test]
+fn same_source_duplicates_export_one_entry_without_suffix() {
+    let (base, library, _) = setup();
+    for dir in [
+        "pack/skills/rust-anything",
+        "pack/plugin/skills/rust-anything",
+        "pack/directory/skills/rust-anything",
+    ] {
+        fs::create_dir_all(base.join("source").join(dir)).unwrap();
+        fs::write(
+            base.join("source").join(dir).join("SKILL.md"),
+            "---\nname: rust-anything\ndescription: Port to Rust\n---\nBody\n",
+        )
+        .unwrap();
+    }
+    library.scan().unwrap();
+    let winner = library
+        .search(SearchQuery::default(), false)
+        .unwrap()
+        .skills
+        .into_iter()
+        .find(|s| s.name == "rust-anything")
+        .unwrap();
+    assert_eq!(winner.relative_path, "pack/skills/rust-anything/SKILL.md");
+    library.set_codex_policy(&winner.id, false, true).unwrap();
+    library.set_codex_enabled(true).unwrap();
+    let entries = base.join("home/.agents/skills/skilvella");
+    assert!(entries.join("rust-anything/SKILL.md").is_file());
+    let count = fs::read_dir(&entries)
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("rust-anything")
+        })
+        .count();
+    assert_eq!(count, 1);
 }

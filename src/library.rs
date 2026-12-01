@@ -405,7 +405,7 @@ mod codex_index {
         fn ensure_skill_on(c: &Connection, id: &str) -> Result<()> {
             ensure!(
                 c.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM skills WHERE id=?1)",
+                    "SELECT EXISTS(SELECT 1 FROM skills WHERE id=?1 AND ignored IS NULL)",
                     [id],
                     |r| r.get::<_, bool>(0)
                 )?,
@@ -1882,7 +1882,7 @@ mod codex_index {
 #[doc(hidden)]
 pub use codex_index::create_link as create_directory_link;
 mod migration {
-    use super::{Library, put, rebuild_fts, refresh_valid, reject_links, setting_json};
+    use super::{Library, put, rebuild_fts, refresh_valid_deferred, reject_links, setting_json};
     use crate::model::ScanReport;
     use anyhow::{Context, Result, bail, ensure};
     use rusqlite::{Connection, params};
@@ -2030,9 +2030,13 @@ mod migration {
                     .query_map([&pending.alias], |r| r.get(0))?
                     .collect::<rusqlite::Result<_>>()?
             };
+            let mut touched: std::collections::HashSet<String> = Default::default();
             for id in ids {
-                refresh_valid(&tx, &id, &self.locate(&tx, &id)?.1)?;
+                touched.extend(refresh_valid_deferred(&tx, &id, &self.locate(&tx, &id)?.1)?);
                 tx.execute("UPDATE skills SET published=1 WHERE id=?1", [&id])?;
+            }
+            for source in touched {
+                Self::resolve_duplicates(&tx, &source)?;
             }
             rebuild_fts(&tx)?;
             verify_identity(&pending.to, &pending.identity)?;
@@ -2486,10 +2490,11 @@ impl Library {
         };
         library.connection()?.execute_batch("PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS sources(alias TEXT PRIMARY KEY,path TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1);
-            CREATE TABLE IF NOT EXISTS skills(id TEXT PRIMARY KEY,source TEXT NOT NULL,relative_path TEXT NOT NULL,name TEXT NOT NULL DEFAULT '',description TEXT NOT NULL DEFAULT '',content TEXT NOT NULL DEFAULT '',revision TEXT NOT NULL DEFAULT '',tags TEXT NOT NULL DEFAULT '[]',category TEXT NOT NULL DEFAULT '',published INTEGER NOT NULL DEFAULT 0,error TEXT,missing INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+            CREATE TABLE IF NOT EXISTS skills(id TEXT PRIMARY KEY,source TEXT NOT NULL,relative_path TEXT NOT NULL,name TEXT NOT NULL DEFAULT '',description TEXT NOT NULL DEFAULT '',content TEXT NOT NULL DEFAULT '',revision TEXT NOT NULL DEFAULT '',tags TEXT NOT NULL DEFAULT '[]',category TEXT NOT NULL DEFAULT '',published INTEGER NOT NULL DEFAULT 0,error TEXT,missing INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,ignored TEXT);
             CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY,skill_id TEXT NOT NULL,content TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,reason TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
             CREATE VIRTUAL TABLE IF NOT EXISTS skill_fts USING fts5(id UNINDEXED,name,description,content,tags,category,tokenize='trigram');")?;
+        library.add_ignored_column()?;
         if let Some((home, codex_home, devin_config)) = native_context {
             library.record_native_roots(home, codex_home)?;
             library.record_devin_config(devin_config)?;
@@ -2497,6 +2502,89 @@ impl Library {
         library.recover_pending_migration()?;
         library.refresh_repository_cache(&library.connection()?)?;
         Ok(library)
+    }
+    /// 旧スキーマのDBへ `ignored` 列を足し、既にある同名の重複を一度だけ整理する。
+    fn add_ignored_column(&self) -> Result<()> {
+        let c = self.connection()?;
+        let has: bool = c.query_row(
+            "SELECT count(*)>0 FROM pragma_table_info('skills') WHERE name='ignored'",
+            [],
+            |r| r.get(0),
+        )?;
+        if has {
+            return Ok(());
+        }
+        let tx = c.unchecked_transaction()?;
+        tx.execute("ALTER TABLE skills ADD COLUMN ignored TEXT", [])?;
+        let sources: Vec<String> = tx
+            .prepare("SELECT DISTINCT source FROM skills")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for source in sources {
+            Self::resolve_duplicates(&tx, &source)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    /// 同じ取得元で frontmatter の name が同じ有効な行が複数あるとき、階層の浅い1件だけを残す。
+    ///
+    /// 順序は (相対パスの部品数, 小文字化した相対パス, 相対パス, ID)。公開状態は使わない。
+    /// 不採用の行は削除せず `missing=1, ignored='duplicate'` にし、ID・公開状態・タグ・履歴を保つ。
+    /// 採用側が消えれば次の呼び出しで昇格する。エラー行と本当に不在の行（`ignored` なしの
+    /// `missing=1`）は判定に参加しない。
+    ///
+    /// 部分走査で読めなかった範囲の行は、`name` を残したままエラーだけが付く（読めたファイルの
+    /// エラー行は `name` が空になる）。この行を持つ名前のグループは前回の採用状態を凍結する。
+    /// 候補に含め、前回採用されていた行がある間は、その行を採用のまま保ち、他を不採用にする
+    /// （読めない浅い側のせいで深い側を昇格させない）。次の走査でエラーが外れれば通常の順序に戻る。
+    fn resolve_duplicates(c: &Connection, source: &str) -> Result<()> {
+        // (id, 相対パス, 前回不採用, 読めなかった範囲の行)
+        type Candidate = (String, String, bool, bool);
+        let mut groups: HashMap<String, Vec<Candidate>> = HashMap::new();
+        let mut statement = c.prepare_cached("SELECT id,relative_path,name,ignored IS NOT NULL,error IS NOT NULL FROM skills WHERE source=?1 AND name<>'' AND (missing=0 OR ignored IS NOT NULL)")?;
+        for row in statement.query_map([source], |r| {
+            Ok((
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, bool>(3)?,
+                r.get::<_, bool>(4)?,
+            ))
+        })? {
+            let (name, id, relative, ignored, error) = row?;
+            groups
+                .entry(name)
+                .or_default()
+                .push((id, relative, ignored, error));
+        }
+        drop(statement);
+        let key = |c: &&Candidate| {
+            (
+                c.1.split('/').count(),
+                c.1.to_lowercase(),
+                c.1.clone(),
+                c.0.clone(),
+            )
+        };
+        for rows in groups.into_values() {
+            let winner = rows
+                .iter()
+                .filter(|r| r.3 && !r.2)
+                .min_by_key(key)
+                .or_else(|| rows.iter().filter(|r| !r.3).min_by_key(key))
+                .map(|r| r.0.clone());
+            let Some(winner) = winner else { continue };
+            for (id, ..) in &rows {
+                if *id == winner {
+                    c.prepare_cached("UPDATE skills SET missing=0,ignored=NULL WHERE id=?1 AND (missing<>0 OR ignored IS NOT NULL)")?
+                        .execute([id])?;
+                } else {
+                    c.prepare_cached("UPDATE skills SET missing=1,ignored='duplicate' WHERE id=?1 AND ignored IS NULL")?
+                        .execute([id])?;
+                }
+            }
+        }
+        Ok(())
     }
     fn write_guard(&self) -> Result<WriteGuard<'_>> {
         let mutex = self
@@ -2843,7 +2931,7 @@ impl Library {
              LEFT JOIN (
                  SELECT source,sum(CASE WHEN missing=0 THEN 1 ELSE 0 END) AS skill_count,
                         sum(CASE WHEN error IS NOT NULL OR missing=1 THEN 1 ELSE 0 END) AS error_count
-                 FROM skills GROUP BY source
+                 FROM skills WHERE ignored IS NULL GROUP BY source
              ) k ON k.source=s.alias
              LEFT JOIN settings d ON d.key=(?1 || s.alias)
              LEFT JOIN settings u ON u.key=(?2 || s.alias)
@@ -3191,7 +3279,7 @@ impl Library {
             for marker in &owned_codex {
                 if let Ok(relative) = relative_key(&root, marker) {
                     tx.prepare_cached(&format!(
-                        "UPDATE skills SET missing=1 WHERE source=?1 AND relative_path=?2 COLLATE {}",
+                        "UPDATE skills SET missing=1,ignored=NULL WHERE source=?1 AND relative_path=?2 COLLATE {}",
                         path_collation()
                     ))?
                     .execute(params![source.alias, relative])?;
@@ -3200,10 +3288,23 @@ impl Library {
             // 部分的な読取失敗では未走査の行を消失扱いにせず、読めた兄弟を反映する。
             if (result.is_ok() && blocked.is_empty()) || !root.is_dir() {
                 tx.execute(
-                    "UPDATE skills SET missing=1 WHERE source=?1",
+                    "UPDATE skills SET missing=1,ignored=NULL WHERE source=?1",
                     [&source.alias],
                 )?;
             }
+            // 前回読めなかった範囲の行（名前を残したままエラーだけが付いた行）のエラーを外す。
+            // 今回も読めない範囲にある行は、下で同じエラーを付け直す。
+            let stale: Vec<String> = tx
+                .prepare_cached(
+                    "SELECT id FROM skills WHERE source=?1 AND name<>'' AND error IS NOT NULL",
+                )?
+                .query_map([&source.alias], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            tx.prepare_cached(
+                "UPDATE skills SET error=NULL WHERE source=?1 AND name<>'' AND error IS NOT NULL",
+            )?
+            .execute([&source.alias])?;
+            let mut upserted: HashSet<String> = HashSet::new();
             if result.is_err() || !blocked.is_empty() {
                 if blocked.is_empty() {
                     blocked.push(root.clone());
@@ -3290,11 +3391,22 @@ impl Library {
                 // 新規行だけ、読み取りエラーがなければ公開状態で登録する（published は ?8 が NULL のとき1）。
                 // 既存行は ON CONFLICT の更新対象に published を含めず、利用者が選んだ公開状態を保つ。
                 // 不在・読み取りエラー・不正なfrontmatterの行は、公開しない（MCP検索側も同じ条件で除外する）。
-                tx.prepare_cached("INSERT INTO skills(id,source,relative_path,name,description,content,revision,error,missing,published) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,0,CASE WHEN ?8 IS NULL THEN 1 ELSE 0 END) ON CONFLICT(id) DO UPDATE SET relative_path=excluded.relative_path,name=excluded.name,description=excluded.description,content=excluded.content,revision=excluded.revision,error=excluded.error,missing=0,updated_at=CASE WHEN skills.revision<>excluded.revision THEN CURRENT_TIMESTAMP ELSE skills.updated_at END")?
+                tx.prepare_cached("INSERT INTO skills(id,source,relative_path,name,description,content,revision,error,missing,published) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,0,CASE WHEN ?8 IS NULL THEN 1 ELSE 0 END) ON CONFLICT(id) DO UPDATE SET relative_path=excluded.relative_path,name=excluded.name,description=excluded.description,content=excluded.content,revision=excluded.revision,error=excluded.error,missing=0,ignored=NULL,updated_at=CASE WHEN skills.revision<>excluded.revision THEN CURRENT_TIMESTAMP ELSE skills.updated_at END")?
                     .execute(params![id, source.alias, relative, name, description, content, revision(&content), error])?;
+                upserted.insert(id);
             }
+            // 前回の部分走査で読めなかった行のうち、今回の読めない範囲の外で見つからなかったものは
+            // 消えている。凍結を続けず不在にする（別の読めない範囲が深い側を隠し続けない）。
+            for id in stale.iter().filter(|id| !upserted.contains(*id)) {
+                tx.prepare_cached(
+                    "UPDATE skills SET missing=1,ignored=NULL WHERE id=?1 AND error IS NULL",
+                )?
+                .execute([id])?;
+            }
+            // 同名の兄弟は階層の浅い1件だけを採用する（既存の行も候補に含めるため部分走査でも安全）。
+            Self::resolve_duplicates(tx, &source.alias)?;
         }
-        report.missing = tx.query_row("SELECT count(*) FROM skills k JOIN sources s ON s.alias=k.source WHERE s.active=1 AND k.missing=1",[],|r|r.get::<_,i64>(0))? as usize;
+        report.missing = tx.query_row("SELECT count(*) FROM skills k JOIN sources s ON s.alias=k.source WHERE s.active=1 AND k.missing=1 AND k.ignored IS NULL",[],|r|r.get::<_,i64>(0))? as usize;
         rebuild_fts(tx)?;
         tx.execute("INSERT INTO settings(key,value) VALUES('indexed_at',CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[])?;
         Ok(report)
@@ -3451,7 +3563,7 @@ impl Library {
             }
         }
         let mut error_count = 0;
-        let mut statement = c.prepare("SELECT k.source,k.relative_path,k.missing,k.error IS NULL FROM skills k JOIN sources s ON s.alias=k.source WHERE s.active=1")?;
+        let mut statement = c.prepare("SELECT k.source,k.relative_path,k.missing,k.error IS NULL FROM skills k JOIN sources s ON s.alias=k.source WHERE s.active=1 AND k.ignored IS NULL")?;
         for row in statement.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -3565,7 +3677,7 @@ impl Library {
         ) SELECT k.id,k.source,k.relative_path,k.name,k.description,k.tags,k.category,k.published,k.error,k.missing,k.updated_at,coalesce(d.n,0)>1,
             CASE WHEN ?1=0 THEN '' ELSE k.content END
         FROM skills k JOIN sources s ON s.alias=k.source LEFT JOIN duplicates d ON d.name=k.name
-        WHERE s.active=1
+        WHERE s.active=1 AND k.ignored IS NULL
             AND (?2=0 OR (k.published=1 AND k.missing=0 AND k.error IS NULL))
             AND (?3='' OR k.source=?3)
             AND (?4='' OR EXISTS(SELECT 1 FROM json_each(k.tags) WHERE value=?4 COLLATE NOCASE))
@@ -3664,7 +3776,7 @@ impl Library {
     }
     /// 有効なソースに行があることだけをDBで確かめる（実パスは検査しない）。
     fn ensure_listed(c: &Connection, id: &str) -> Result<()> {
-        c.prepare_cached("SELECT 1 FROM skills k JOIN sources s ON s.alias=k.source WHERE k.id=?1 AND s.active=1")
+        c.prepare_cached("SELECT 1 FROM skills k JOIN sources s ON s.alias=k.source WHERE k.id=?1 AND s.active=1 AND k.ignored IS NULL")
             .and_then(|mut st| st.query_row([id], |_| Ok(())))
             .context("Skill not found")
     }
@@ -3674,7 +3786,7 @@ impl Library {
     pub fn resolve_published_key(&self, key: &str) -> Result<String> {
         let c = self.connection()?;
         if c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM skills WHERE id=?1)",
+            "SELECT EXISTS(SELECT 1 FROM skills WHERE id=?1 AND ignored IS NULL)",
             [key],
             |r| r.get::<_, bool>(0),
         )? {
@@ -3703,7 +3815,7 @@ impl Library {
         // 一括操作・不在削除のループから呼ばれるため prepare_cached で再利用する。
         // 準備の失敗も従来の query_row と同じく "Skill not found" の文脈で返す。
         let (root, relative): (String, String) = c
-            .prepare_cached("SELECT s.path,k.relative_path FROM skills k JOIN sources s ON s.alias=k.source WHERE k.id=?1 AND s.active=1")
+            .prepare_cached("SELECT s.path,k.relative_path FROM skills k JOIN sources s ON s.alias=k.source WHERE k.id=?1 AND s.active=1 AND k.ignored IS NULL")
             .and_then(|mut st| st.query_row([id], |r| Ok((r.get(0)?, r.get(1)?))))
             .context("Skill not found")?;
         let root = PathBuf::from(root);
@@ -3879,6 +3991,10 @@ impl Library {
         }
         let tx = c.unchecked_transaction()?;
         tx.execute("UPDATE skills SET name=?2,description=?3,content=?4,revision=?5,error=NULL,missing=0,updated_at=CURRENT_TIMESTAMP WHERE id=?1",params![id,name,description,content,revision(content)])?;
+        // 名前の変更で同名の兄弟との採用関係が変わるため、同じ取得元を整理し直す。
+        let source: String =
+            tx.query_row("SELECT source FROM skills WHERE id=?1", [id], |r| r.get(0))?;
+        Self::resolve_duplicates(&tx, &source)?;
         refresh_fts(&tx, id)?;
         tx.commit()?;
         Ok(())
@@ -4026,10 +4142,11 @@ impl Library {
         additions: &[String],
         codex: Option<&CodexSkillPolicy>,
     ) -> Result<()> {
+        let mut touched: HashSet<String> = HashSet::new();
         for id in ids {
             if published == Some(true) {
                 let (_, path) = self.locate(c, id)?;
-                refresh_valid(c, id, &path)?;
+                touched.extend(refresh_valid_deferred(c, id, &path)?);
             } else if published == Some(false) {
                 Self::ensure_listed(c, id)?;
             } else {
@@ -4056,6 +4173,9 @@ impl Library {
                     &serde_json::to_string(policy)?,
                 )?;
             }
+        }
+        for source in touched {
+            Self::resolve_duplicates(c, &source)?;
         }
         Ok(())
     }
@@ -4103,7 +4223,7 @@ impl Library {
         let mut ids = Vec::new();
         let mut skipped = 0;
         {
-            let mut statement = tx.prepare("SELECT k.id,k.source,k.relative_path,k.missing,k.error IS NULL FROM skills k JOIN sources s ON s.alias=k.source WHERE s.active=1")?;
+            let mut statement = tx.prepare("SELECT k.id,k.source,k.relative_path,k.missing,k.error IS NULL FROM skills k JOIN sources s ON s.alias=k.source WHERE s.active=1 AND k.ignored IS NULL")?;
             for row in statement.query_map([], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -4159,8 +4279,17 @@ impl Library {
             content.len() as u64 <= CONTENT_LIMIT,
             "Content exceeds 2 MiB"
         );
-        parse(content)?;
+        let (name, _) = parse(content)?;
         let c = self.connection()?;
+        // 同じ取得元の同名スキルは階層の浅い1件だけが読み込まれるため、重複する作成は拒否する。
+        ensure!(
+            !c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM skills WHERE source=?1 AND name=?2 AND (missing=0 OR ignored IS NOT NULL))",
+                params![source, name],
+                |r| r.get::<_, bool>(0),
+            )?,
+            "A skill with the same name already exists in this source"
+        );
         let root: String = c
             .query_row(
                 "SELECT path FROM sources WHERE alias=?1 AND active=1",
@@ -4370,11 +4499,26 @@ fn insert_fts(c: &Connection, id: Option<&str>) -> Result<()> {
     }
     Ok(())
 }
+/// 1件を再検証し、その場で同名の兄弟との採用関係を整理する。
 fn refresh_valid(c: &Connection, id: &str, path: &Path) -> Result<()> {
+    if let Some(source) = refresh_valid_deferred(c, id, path)? {
+        Library::resolve_duplicates(c, &source)?;
+    }
+    Ok(())
+}
+/// 再検証だけを行い、整理が必要なら取得元を返す。一括操作はループ中に整理して
+/// 後続のIDが不採用になるのを避けるため、ループの後に1回だけ整理する。
+fn refresh_valid_deferred(c: &Connection, id: &str, path: &Path) -> Result<Option<String>> {
     let content = read_text(path, CONTENT_LIMIT)?;
     let (name, description) = parse(&content)?;
+    let (old_name, was_missing, had_error, source): (String, bool, bool, String) = c.query_row(
+        "SELECT name,missing,error IS NOT NULL,source FROM skills WHERE id=?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
     c.execute("UPDATE skills SET name=?2,description=?3,content=?4,revision=?5,error=NULL,missing=0,updated_at=CASE WHEN revision<>?5 THEN CURRENT_TIMESTAMP ELSE updated_at END WHERE id=?1", params![id,name,description,content,revision(&content)])?;
-    Ok(())
+    // 名前・不在・エラーの状態が変わったときだけ、同名の兄弟との採用関係を整理し直す。
+    Ok((was_missing || had_error || old_name != name).then_some(source))
 }
 /// `settings` テーブルから生の文字列値を読む。キーが無ければ `None`。
 ///
