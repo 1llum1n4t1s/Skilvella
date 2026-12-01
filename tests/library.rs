@@ -1899,7 +1899,9 @@ fn unreadable_adopted_sibling_is_not_replaced_by_a_deeper_one() {
     library.scan().unwrap();
     let hidden = ignored_ids(&base);
     assert_eq!(hidden.len(), 1);
-    deny_listing(&source.join("grp"));
+    if !deny_listing(&source.join("grp")) {
+        return;
+    }
     let scanned = library.scan();
     // 凍結中の名前での作成は、作成後すぐ不採用になるため拒否する。
     let created = library.create_skill("local", "again", &skill("twin", "x"));
@@ -1929,12 +1931,16 @@ fn vanished_frozen_row_does_not_stay_frozen_behind_another_unreadable_range() {
     write_skill(&source, "deep/inner/leaf", "twin");
     write_skill(&source, "zz/x", "unrelated");
     library.scan().unwrap();
-    deny_listing(&source.join("grp"));
+    if !deny_listing(&source.join("grp")) {
+        return;
+    }
     let first = library.scan();
     allow_listing(&source.join("grp"));
     first.unwrap();
     fs::remove_dir_all(source.join("grp")).unwrap();
-    deny_listing(&source.join("zz"));
+    if !deny_listing(&source.join("zz")) {
+        return;
+    }
     let second = library.scan();
     allow_listing(&source.join("zz"));
     assert!(second.unwrap().errors > 0, "the scan must be partial");
@@ -1953,8 +1959,23 @@ fn vanished_frozen_row_does_not_stay_frozen_behind_another_unreadable_range() {
     assert_eq!(twins[0].relative_path, "deep/inner/leaf/SKILL.md");
 }
 
+/// 一覧の読み取りを拒否し、実際に拒否されたかを返す。管理者・root・バックアップ権限で動く環境
+/// （CIランナーなど）では拒否が効かないため、その場合は元に戻して理由を出力し false を返す。
+fn deny_listing(path: &std::path::Path) -> bool {
+    deny_listing_raw(path);
+    if fs::read_dir(path).is_err() {
+        return true;
+    }
+    allow_listing(path);
+    eprintln!(
+        "skipped: listing {} stays readable despite the deny (elevated or privileged runner)",
+        path.display()
+    );
+    false
+}
+
 #[cfg(windows)]
-fn deny_listing(path: &std::path::Path) {
+fn deny_listing_raw(path: &std::path::Path) {
     let status = std::process::Command::new("icacls")
         .arg(path)
         .args(["/deny", "*S-1-1-0:(RD)"])
@@ -1972,7 +1993,7 @@ fn allow_listing(path: &std::path::Path) {
         .unwrap();
 }
 #[cfg(unix)]
-fn deny_listing(path: &std::path::Path) {
+fn deny_listing_raw(path: &std::path::Path) {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
 }
