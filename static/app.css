@@ -349,6 +349,7 @@ code.command { display: inline-block; padding: 2px 8px; border-radius: 6px; back
 .repository-bulk-panel[open]>summary { margin-bottom: 14px; }
 .heading > div { min-width: 0; max-width: 100%; }
 .heading p.muted { overflow-wrap: anywhere; }
+.heading > .heading-actions { margin-top: 0; flex-shrink: 0; }
 @media (max-width: 960px) {
   .library-layout { grid-template-columns: 1fr; }
   .sidebar { position: static; }
@@ -381,6 +382,13 @@ code.command { display: inline-block; padding: 2px 8px; border-radius: 6px; back
 @media (max-width: 600px) {
   .panel, .search-panel { padding: 18px; }
   .heading { gap: 12px; }
+  .heading:has(> .actions) { flex-wrap: wrap; }
+  .heading:has(> .actions) > div:first-child { flex: 1 1 100%; }
+  .heading > .actions { flex: 1 1 100%; margin-top: 0; }
+  .heading > .actions > a.button, .heading > .actions > form { flex: 1 1 auto; text-align: center; }
+  .heading > .actions > form button { width: 100%; }
+  .heading > .heading-actions > a.button { flex: 0 0 auto; }
+  .heading > .heading-actions > .badge { margin-left: auto; }
   h1 { font-size: 22px; }
   .filters { gap: 12px; }
   .filters label { min-width: calc(50% - 12px); }
