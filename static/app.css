@@ -28,7 +28,7 @@
   --warning: light-dark(#92590a, #e5a93d);
   --warning-bg: light-dark(rgb(180 110 0 / .1), rgb(229 169 61 / .12));
   --warning-line: light-dark(rgb(146 89 10 / .3), rgb(229 169 61 / .3));
-  --published: light-dark(#15803d, #4cc38a);
+  --published: light-dark(#137636, #4cc38a);
   --published-bg: light-dark(rgb(21 128 61 / .1), rgb(76 195 138 / .12));
   --published-line: light-dark(rgb(21 128 61 / .3), rgb(76 195 138 / .3));
   --shade: light-dark(rgb(0 0 0 / .05), transparent);
@@ -172,6 +172,7 @@ code { font-size: 12px; }
 .notice.danger { background: var(--danger-bg); border-color: var(--danger-line); border-left-color: var(--danger); }
 .notice p { margin: 0; }
 .notice p + p { margin-top: 8px; }
+.notice p > .button { margin-right: 8px; }
 
 /* 一括変更と表 */
 .bulk { display: flex; flex-wrap: wrap; align-items: end; gap: 16px; padding: 16px; background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
@@ -238,13 +239,16 @@ tbody tr:has(.skill-select:checked) td.check { box-shadow: inset 2px 0 0 var(--a
 .skill-commands { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 8px; }
 .skill-commands[hidden] { display: none; }
 code.command { display: inline-block; padding: 2px 8px; border-radius: 6px; background: var(--raised); border: 1px solid var(--line); color: var(--ink); font-size: 12px; line-height: 16px; user-select: all; cursor: text; }
-.command-box { margin: 0 0 16px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--raised); }
+/* 面（.panel）の中にもう1枚の面を作らず、区切り線で下の設定と分ける。 */
+.command-box { margin: 0 0 16px; padding: 0 0 16px; border-bottom: 1px solid var(--line); }
 .command-box h3 { margin: 0 0 8px; font-size: 13px; }
 .command-box .note, .command-box .muted { color: var(--ink-2); }
 .command-list { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 8px; }
 .command-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.command-list code.command { font-size: 13px; line-height: 20px; background: var(--card); }
+.command-list code.command { font-size: 13px; line-height: 20px; }
 .tags, .states { display: flex; gap: 8px; flex-wrap: wrap; }
+/* 状態の印（エラー・重複など）を行の高さへ引き伸ばさない。 */
+.states { align-items: flex-start; }
 .tag { padding: 2px 8px; border: 1px solid var(--line); border-radius: 4px; color: var(--ink-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
 .error-text { display: block; font-size: 12px; line-height: 16px; color: var(--danger); max-width: 240px; overflow-wrap: anywhere; }
 .pagination { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 24px; }
@@ -297,6 +301,9 @@ code.command { display: inline-block; padding: 2px 8px; border-radius: 6px; back
 .stack .note { margin: -8px 0 0; }
 .stack > .button { align-self: flex-start; }
 .stack > p { margin: 0; }
+/* 見出しと最初の項目の間は、見出し側の余白を足さず gap の1回だけにする。設定の入力欄は読める幅に収める。 */
+.stack > h2 { margin-bottom: 0; }
+.panel.stack label > select { max-width: 480px; }
 .note .button, .bulk-note .button { margin-left: 8px; vertical-align: middle; }
 .checkbox { flex-direction: row; align-items: center; gap: 8px; }
 .file-list { padding-left: 16px; font: 12px/20px var(--mono); color: var(--muted); }
