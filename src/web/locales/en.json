@@ -270,6 +270,8 @@
   "公開状態を変更できませんでした。": "Could not change the publication status.",
   "新しいバージョンの起動を確認できませんでした。しばらく待ってからページを再読み込みしてください。": "Could not confirm that the new version has started. Wait a moment, then reload the page.",
   "呼び出しコマンド": "Invocation commands",
+  "サブコマンドの呼び出し": "Sub-command shortcuts",
+  "原本のコマンド表から見つけたサブコマンドを、スキル名に続けて1つのコマンドで呼び出せます。自動選択はされません。": "Sub-commands found in the original's command table can be called as one command joined to the skill name. They are never selected automatically.",
   "クライアントの入力欄でこのコマンドを入力すると、このスキルを呼び出せます。": "Type this command in the client's input box to invoke this skill.",
   "「検索のみ」のため、コマンドはありません。コマンドで呼び出すには、下の使い方で「コマンド候補のみ」か「自動選択＋コマンド候補」を選んでください。": "No command because the mode is “Search only”. To invoke it by command, choose “Command suggestions only” or “Automatic selection + command suggestions” below.",
   "同期先が選ばれていないため、コマンドはありません。": "No command because no sync target is selected.",

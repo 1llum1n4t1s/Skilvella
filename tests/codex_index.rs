@@ -1698,3 +1698,414 @@ fn same_source_duplicates_export_one_entry_without_suffix() {
         .count();
     assert_eq!(count, 1);
 }
+
+const COMMAND_TABLE: &str = "## Commands\n\n| Command | Category | Description | Reference |\n|---|---|---|---|\n| `craft [feature]` | Build | Deprecated alias for new work | [reference/craft.md](reference/craft.md) |\n| `polish [target]` | Refine | Final quality pass | [reference/polish.md](reference/polish.md) |\n| `audit [target]` | Evaluate | Technical checks | [reference/audit.md](reference/audit.md) · native: [reference/audit.native.md](reference/audit.native.md) |\n| `live` | Iterate | Visual mode | [reference/live.md](reference/live.md) |\n";
+
+/// 分岐の表を持つ原本（名前 `original`）を作り、公開・コマンド候補のみで Claude Code と Codex を同期する。
+fn table_setup(frontmatter: &str, section: &str) -> (PathBuf, Library, String) {
+    let (base, library, id) = setup();
+    write_table_skill(&base, frontmatter, section);
+    library.scan().unwrap();
+    publish(&library, &id, true);
+    library.set_codex_policy(&id, false, true).unwrap();
+    library
+        .set_clients_enabled(&[
+            (SkillClient::Claude, true),
+            (SkillClient::Grok, true),
+            (SkillClient::Codex, true),
+        ])
+        .unwrap();
+    library.set_codex_enabled(true).unwrap();
+    (base, library, id)
+}
+
+fn write_table_skill(base: &std::path::Path, frontmatter: &str, section: &str) {
+    let dir = base.join("source/one");
+    fs::create_dir_all(dir.join("reference")).unwrap();
+    for name in ["craft", "polish", "audit", "audit.native", "live"] {
+        fs::write(dir.join(format!("reference/{name}.md")), "reference\n").unwrap();
+    }
+    fs::write(
+        dir.join("SKILL.md"),
+        format!(
+            "---\nname: original\ndescription: A useful skill\n{frontmatter}---\nBody.\n\n{section}"
+        ),
+    )
+    .unwrap();
+}
+
+fn claude_store(base: &std::path::Path) -> PathBuf {
+    base.join("home/.claude/skilvella/skills")
+}
+
+fn store_names(base: &std::path::Path) -> std::collections::BTreeSet<String> {
+    fs::read_dir(claude_store(base))
+        .map(|dir| {
+            dir.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn names_of(items: &[&str]) -> std::collections::BTreeSet<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+fn claude_error(library: &Library) -> String {
+    library
+        .client_settings(SkillClient::Claude)
+        .unwrap()
+        .last_error
+}
+
+#[test]
+fn subcommand_entries_are_generated_from_the_command_table() {
+    let (base, library, _) = table_setup("model: opus\n", COMMAND_TABLE);
+    assert!(
+        claude_error(&library).is_empty(),
+        "{}",
+        claude_error(&library)
+    );
+    // craft は deprecated、残り3行が採用される。
+    assert_eq!(
+        store_names(&base),
+        names_of(&[
+            "original",
+            "original-polish",
+            "original-audit",
+            "original-live",
+            "skilvella-search"
+        ])
+    );
+    assert_eq!(
+        library
+            .client_settings(SkillClient::Claude)
+            .unwrap()
+            .exported,
+        1
+    );
+    let text = fs::read_to_string(claude_store(&base).join("original-polish/SKILL.md")).unwrap();
+    let front = entry_frontmatter(&text);
+    assert_eq!(front["name"].as_str(), Some("original-polish"));
+    assert_eq!(
+        front["description"].as_str(),
+        Some("Final quality pass (original polish sub-command)")
+    );
+    assert_eq!(front["argument-hint"].as_str(), Some("[target]"));
+    assert_eq!(front["model"].as_str(), Some("opus"));
+    assert!(text.contains("disable-model-invocation: true\n---\n"));
+    assert!(text.contains("`polish` sub-command of the published skill \"original\""));
+    assert!(text.contains("load_skill"));
+    assert!(!text.contains('$') && !text.contains("Body."));
+    // 引数なしの分岐にはヒントがない。
+    let live = fs::read_to_string(claude_store(&base).join("original-live/SKILL.md")).unwrap();
+    assert!(!live.contains("argument-hint"));
+    assert!(is_link(&base.join("home/.claude/skills/original-polish")));
+
+    // Claude Code 以外には argument-hint・model を出さない。
+    let grok =
+        fs::read_to_string(base.join("home/.grok/skills/skilvella/original-polish/SKILL.md"))
+            .unwrap();
+    assert!(grok.contains("disable-model-invocation: true"));
+    assert!(!grok.contains("argument-hint") && !grok.contains("model:"));
+    // Codex は openai.yaml で自動選択を止める。
+    let codex = entry(&base, "").parent().unwrap().join("original-polish");
+    let yaml = fs::read_to_string(codex.join("agents/openai.yaml")).unwrap();
+    assert!(yaml.contains("allow_implicit_invocation: false"));
+    assert!(yaml.contains("\"original polish\""));
+    assert!(
+        !fs::read_to_string(codex.join("SKILL.md"))
+            .unwrap()
+            .contains("disable-model-invocation")
+    );
+}
+
+#[test]
+fn tables_that_are_not_command_tables_are_not_detected() {
+    let row = |cmd: &str, desc: &str, link: &str| format!("| `{cmd}` | {desc} | {link} |\n");
+    let table = |heading: &str, first: &str, rows: String| {
+        format!("{heading}\n\n| {first} | Description | Reference |\n|---|---|---|\n{rows}")
+    };
+    let two = |a: &str, b: &str, la: &str, lb: &str| {
+        format!("{}{}", row(a, "First", la), row(b, "Second", lb))
+    };
+    let cases = [
+        (
+            "missing reference files",
+            table(
+                "## Commands",
+                "Command",
+                two(
+                    "one",
+                    "two",
+                    "[x](reference/one.md)",
+                    "[y](reference/nope.md)",
+                ),
+            ),
+        ),
+        (
+            "other heading",
+            table(
+                "## Options",
+                "Command",
+                two(
+                    "polish",
+                    "audit",
+                    "[x](reference/polish.md)",
+                    "[y](reference/audit.md)",
+                ),
+            ),
+        ),
+        (
+            "other column name",
+            table(
+                "## Commands",
+                "Name",
+                two(
+                    "polish",
+                    "audit",
+                    "[x](reference/polish.md)",
+                    "[y](reference/audit.md)",
+                ),
+            ),
+        ),
+        (
+            "single row",
+            table(
+                "## Commands",
+                "Command",
+                row("polish", "First", "[x](reference/polish.md)"),
+            ),
+        ),
+        (
+            "all deprecated",
+            table(
+                "## Commands",
+                "Command",
+                format!(
+                    "{}{}",
+                    row("polish", "DEPRECATED alias", "[x](reference/polish.md)"),
+                    row("audit", "Deprecated", "[y](reference/audit.md)")
+                ),
+            ),
+        ),
+        (
+            "link outside the skill folder",
+            table(
+                "## Commands",
+                "Command",
+                two("polish", "audit", "[x](../polish.md)", "[y](../audit.md)"),
+            ),
+        ),
+        (
+            "link name differs from the command",
+            table(
+                "## Commands",
+                "Command",
+                two(
+                    "polish",
+                    "audit",
+                    "[x](reference/live.md)",
+                    "[y](reference/craft.md)",
+                ),
+            ),
+        ),
+    ];
+    for (label, section) in cases {
+        let (base, library, _) = table_setup("", &section);
+        fs::write(base.join("source/polish.md"), "outside\n").unwrap();
+        fs::write(base.join("source/audit.md"), "outside\n").unwrap();
+        library.sync_codex_entries().unwrap();
+        assert_eq!(
+            store_names(&base),
+            names_of(&["original", "skilvella-search"]),
+            "{label}"
+        );
+        assert!(claude_error(&library).is_empty(), "{label}");
+    }
+}
+
+#[test]
+fn subcommand_entries_follow_the_parent_policy_and_context() {
+    let (base, library, id) = table_setup("", COMMAND_TABLE);
+    let derived = names_of(&[
+        "original",
+        "original-polish",
+        "original-audit",
+        "original-live",
+        "skilvella-search",
+    ]);
+    let plain = names_of(&["original", "skilvella-search"]);
+    let links = base.join("home/.claude/skills");
+    assert_eq!(store_names(&base), derived);
+    // 自動選択＋コマンド候補では作る。
+    library.set_codex_policy(&id, true, true).unwrap();
+    assert_eq!(store_names(&base), derived);
+    // 自動選択のみ・検索のみでは作らず、既存の派生入口とリンクも外れる。
+    library.set_codex_policy(&id, true, false).unwrap();
+    assert_eq!(store_names(&base), plain);
+    assert!(fs::symlink_metadata(links.join("original-polish")).is_err());
+    library.set_codex_policy(&id, false, false).unwrap();
+    assert!(store_names(&base).is_empty() || store_names(&base) == names_of(&["skilvella-search"]));
+    library.set_codex_policy(&id, false, true).unwrap();
+    assert_eq!(store_names(&base), derived);
+    assert!(is_link(&links.join("original-polish")));
+    // 非公開にすると外れる。
+    publish(&library, &id, false);
+    assert!(!store_names(&base).contains("original-polish"));
+    publish(&library, &id, true);
+    assert_eq!(store_names(&base), derived);
+    // 親が context: fork なら作らない。
+    write_table_skill(&base, "context: fork\n", COMMAND_TABLE);
+    library.scan().unwrap();
+    library.sync_codex_entries().unwrap();
+    assert_eq!(store_names(&base), plain);
+    assert!(claude_error(&library).is_empty());
+}
+
+#[test]
+fn colliding_subcommand_entries_are_skipped_without_failing_the_sync() {
+    let (base, library, _) = table_setup("", COMMAND_TABLE);
+    // 実在スキルの名前と同じ派生入口は作らない。
+    fs::create_dir_all(base.join("source/two")).unwrap();
+    fs::write(
+        base.join("source/two/SKILL.md"),
+        "---\nname: original-polish\ndescription: A real skill\n---\nREAL\n",
+    )
+    .unwrap();
+    library.scan().unwrap();
+    library.sync_codex_entries().unwrap();
+    assert!(
+        claude_error(&library).is_empty(),
+        "{}",
+        claude_error(&library)
+    );
+    assert!(library.codex_settings().unwrap().last_error.is_empty());
+    let names = store_names(&base);
+    assert!(names.contains("original-audit") && names.contains("original-live"));
+    // original-polish は実在スキルとして入口を持つ場合だけある（派生ではない）。
+    let polish = claude_store(&base).join("original-polish/SKILL.md");
+    if polish.exists() {
+        assert!(!fs::read_to_string(polish).unwrap().contains("sub-command"));
+    }
+
+    // 派生どうしが同名になる分岐は、両方とも作らない。
+    let section = format!(
+        "{COMMAND_TABLE}| `audit [other]` | Evaluate | Same name again | [reference/audit.md](reference/audit.md) |\n"
+    );
+    write_table_skill(&base, "", &section);
+    library.scan().unwrap();
+    library.sync_codex_entries().unwrap();
+    assert!(
+        claude_error(&library).is_empty(),
+        "{}",
+        claude_error(&library)
+    );
+    let names = store_names(&base);
+    assert!(!names.contains("original-audit"));
+    assert!(names.contains("original-live"));
+}
+
+const PIN_FRONT: &str = "---\nname: original-polish\ndescription: Pinned\nargument-hint: \"[target]\"\nuser-invocable: true\n---\n";
+const PIN_BODY: &str = "<!-- impeccable-pinned-skill -->\n\nThis is a pinned shortcut for `/original polish`.\n\nInvoke /original polish, passing along any arguments provided here, and follow its instructions.\n";
+
+fn pin_setup(skill: &str, extra: Option<&str>) -> (PathBuf, Library, PathBuf) {
+    let (base, library, id) = setup();
+    write_table_skill(&base, "", COMMAND_TABLE);
+    library.scan().unwrap();
+    publish(&library, &id, true);
+    library.set_codex_policy(&id, false, true).unwrap();
+    let pin = base.join("home/.claude/skills/original-polish");
+    fs::create_dir_all(&pin).unwrap();
+    fs::write(pin.join("SKILL.md"), skill).unwrap();
+    if let Some(extra) = extra {
+        fs::write(pin.join(extra), "mine").unwrap();
+    }
+    library
+        .set_clients_enabled(&[(SkillClient::Claude, true)])
+        .unwrap();
+    (base, library, pin)
+}
+
+#[test]
+fn pinned_folders_are_adopted_only_when_they_match_the_template() {
+    let (base, library, pin) = pin_setup(&format!("{PIN_FRONT}{PIN_BODY}"), None);
+    assert!(
+        claude_error(&library).is_empty(),
+        "{}",
+        claude_error(&library)
+    );
+    assert!(is_link(&pin));
+    assert!(is_link(&base.join("home/.claude/skills/original-audit")));
+    assert!(
+        fs::read_to_string(pin.join("SKILL.md"))
+            .unwrap()
+            .contains("sub-command of the published skill")
+    );
+
+    let other_body = PIN_BODY.replace("follow its instructions", "do more");
+    let renamed = PIN_FRONT.replace("name: original-polish", "name: other");
+    let extra_key = PIN_FRONT.replace("user-invocable: true", "context: fork");
+    let cases: Vec<(&str, String, Option<&str>)> = vec![
+        (
+            "extra file",
+            format!("{PIN_FRONT}{PIN_BODY}"),
+            Some("notes.txt"),
+        ),
+        ("different body", format!("{PIN_FRONT}{other_body}"), None),
+        ("name mismatch", format!("{renamed}{PIN_BODY}"), None),
+        (
+            "extra frontmatter key",
+            format!("{extra_key}{PIN_BODY}"),
+            None,
+        ),
+        (
+            "no marker",
+            format!(
+                "{PIN_FRONT}{}",
+                PIN_BODY.replace("<!-- impeccable-pinned-skill -->\n\n", "")
+            ),
+            None,
+        ),
+    ];
+    for (label, skill, extra) in cases {
+        let (_base, library, pin) = pin_setup(&skill, extra);
+        let error = claude_error(&library);
+        assert!(error.contains("original-polish"), "{label}: {error}");
+        assert!(!is_link(&pin), "{label}");
+        assert_eq!(
+            fs::read_to_string(pin.join("SKILL.md")).unwrap(),
+            skill,
+            "{label}"
+        );
+        if let Some(extra) = extra {
+            assert_eq!(fs::read_to_string(pin.join(extra)).unwrap(), "mine");
+        }
+    }
+}
+
+#[test]
+fn duplicate_parent_names_prefix_the_derived_entries() {
+    let (base, library, id) = table_setup("", COMMAND_TABLE);
+    fs::create_dir_all(base.join("other")).unwrap();
+    fs::write(
+        base.join("other/SKILL.md"),
+        "---\nname: original\ndescription: Another\n---\nOTHER\n",
+    )
+    .unwrap();
+    library.add_source("other", &base.join("other")).unwrap();
+    library.scan().unwrap();
+    library.sync_codex_entries().unwrap();
+    assert!(
+        claude_error(&library).is_empty(),
+        "{}",
+        claude_error(&library)
+    );
+    let names = store_names(&base);
+    let polish = format!("original-{}-polish", &id[..8]);
+    assert!(names.contains(&polish), "{names:?}");
+    assert!(!names.contains("original-polish"));
+    let text = fs::read_to_string(claude_store(&base).join(&polish).join("SKILL.md")).unwrap();
+    assert!(text.contains(&format!("name: \"{polish}\"")));
+    assert!(text.contains(&format!("\"{id}\"")));
+}

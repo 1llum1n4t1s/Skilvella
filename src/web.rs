@@ -1777,6 +1777,19 @@ fn command_list(clients: &[SkillClient], name: Option<&String>) -> Vec<(String, 
         .map(|(labels, command)| (labels.join("・"), command))
         .collect()
 }
+/// 派生入口名を、クライアントの組ごとのコマンド列（クライアント名, コマンド一覧）にまとめる。
+fn subcommand_list(clients: &[SkillClient], names: &[String]) -> Vec<(String, Vec<String>)> {
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    for name in names {
+        for (label, command) in command_list(clients, Some(name)) {
+            match groups.iter_mut().find(|(existing, _)| *existing == label) {
+                Some((_, commands)) => commands.push(command),
+                None => groups.push((label, vec![command])),
+            }
+        }
+    }
+    groups
+}
 #[derive(Template)]
 #[template(path = "detail.html")]
 struct DetailPage {
@@ -1790,6 +1803,8 @@ struct DetailPage {
     detail: SkillDetail,
     /// 呼び出しコマンド（クライアント名, コマンド）。入口を生成できない場合は空。
     commands: Vec<(String, String)>,
+    /// 分岐スキルのサブコマンドの呼び出しコマンド（クライアント名, コマンド一覧）。
+    subcommands: Vec<(String, Vec<String>)>,
     /// 同期先が1つ以上有効か（コマンドがない理由の案内に使う）。
     clients_enabled: bool,
     /// 「自動選択のみ」で、選んだ同期先がすべてコマンドを隠すため表示できないか。
@@ -1862,6 +1877,11 @@ async fn detail_page(
             } else {
                 Vec::new()
             };
+            let subcommands = if policy.command {
+                subcommand_list(&shown, &lib.subcommand_commands(&key)?)
+            } else {
+                Vec::new()
+            };
             let automatic_only_hidden =
                 policy.automatic && !policy.command && !clients.is_empty() && shown.is_empty();
             Ok((
@@ -1871,6 +1891,7 @@ async fn detail_page(
                 library_url,
                 repository_link,
                 commands,
+                subcommands,
                 !clients.is_empty(),
                 automatic_only_hidden,
                 unavailable_folders(&lib.source_rows()?),
@@ -1885,6 +1906,7 @@ async fn detail_page(
             library_url,
             repository_link,
             commands,
+            subcommands,
             clients_enabled,
             automatic_only_hidden,
             unavailable_folders,
@@ -1907,6 +1929,7 @@ async fn detail_page(
                     repository_link,
                     detail,
                     commands,
+                    subcommands,
                     clients_enabled,
                     automatic_only_hidden,
                     unavailable_folders,

@@ -270,6 +270,8 @@
   "公開状態を変更できませんでした。": "Não foi possível alterar o status de publicação.",
   "新しいバージョンの起動を確認できませんでした。しばらく待ってからページを再読み込みしてください。": "Não foi possível confirmar que a nova versão foi iniciada. Aguarde um momento e recarregue a página.",
   "呼び出しコマンド": "Comandos de invocação",
+  "サブコマンドの呼び出し": "Atalhos de subcomandos",
+  "原本のコマンド表から見つけたサブコマンドを、スキル名に続けて1つのコマンドで呼び出せます。自動選択はされません。": "Os subcomandos encontrados na tabela de comandos do original podem ser chamados como um único comando unido ao nome da habilidade. Eles nunca são selecionados automaticamente.",
   "クライアントの入力欄でこのコマンドを入力すると、このスキルを呼び出せます。": "Digite este comando no campo de entrada do cliente para invocar esta habilidade.",
   "「検索のみ」のため、コマンドはありません。コマンドで呼び出すには、下の使い方で「コマンド候補のみ」か「自動選択＋コマンド候補」を選んでください。": "Não há comando porque o modo é “Somente busca”. Para invocá-la por comando, escolha abaixo “Somente sugestões de comandos” ou “Seleção automática + sugestões de comandos”.",
   "同期先が選ばれていないため、コマンドはありません。": "Não há comando porque nenhum destino de sincronização foi selecionado.",

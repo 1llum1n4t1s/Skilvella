@@ -2,8 +2,9 @@ use crate::model::*;
 mod remote_url;
 mod codex_index {
     use super::{
-        CONTENT_LIMIT, Library, atomic_write, parse, plain_path, put, read_text, reject_links,
-        revision, safe_join, setting, setting_json,
+        CONTENT_LIMIT, Library, Subcommand, atomic_write, detect_subcommands, frontmatter_body,
+        frontmatter_yaml, parse, plain_path, put, read_text, reject_links, revision, safe_join,
+        setting, setting_json,
     };
     use crate::model::{CodexSkillPolicy, CodexSyncSettings, SkillClient};
     use anyhow::{Context, Result, bail, ensure};
@@ -44,8 +45,21 @@ mod codex_index {
         claude_frontmatter: String,
         /// `context: fork` の Claude Code 入口へ原本本文を埋め込む場合だけ持つ。
         embedded: Option<Embedded>,
+        /// 原本のコマンド表から見つけた分岐（`context: fork` の原本は空）。
+        subcommands: Vec<Subcommand>,
         source: String,
         relative_path: String,
+    }
+    /// 派生入口を作る親スキルの情報（同期1回の中で、全スキルの主入口を入れた後に使う）。
+    struct DerivedParent {
+        id: String,
+        /// 主入口の名前（派生入口名の接頭辞）。
+        name: String,
+        /// 本文に示す原本の名前。
+        original: String,
+        /// 親の `model`・`effort` 行（Claude Code の入口だけへ引き継ぐ）。
+        inherited: String,
+        subs: Vec<Subcommand>,
     }
     /// 入口へ埋め込む原本本文と、埋め込み版の入口が引き継ぐfrontmatter行（`arguments` を含む）。
     #[derive(Clone)]
@@ -467,6 +481,85 @@ mod codex_index {
             }
             Ok(commands)
         }
+        /// 管理画面に表示する、分岐スキルの派生入口名（原本のコマンド表の順）。
+        ///
+        /// 入口を生成できる状態のスキルだけを対象にし、使い方の設定は判定しない
+        /// （画面側で「コマンド候補」のときだけ表示する）。検出と予約名の照合は入口生成と同じ関数を使う。
+        pub(crate) fn subcommand_commands(&self, id: &str) -> Result<Vec<String>> {
+            let c = self.connection()?;
+            let duplicates = duplicate_skill_names(&c)?;
+            // 同期と同じく、コマンド候補の全スキル（と対象）を親として集め、派生どうしの同名も反映する。
+            let mut statement = c.prepare("SELECT k.id,p.value,k.source,k.relative_path,k.revision,s.path FROM skills k JOIN sources s ON s.alias=k.source LEFT JOIN settings p ON p.key='codex_policy:'||k.id WHERE s.active=1 AND k.published=1 AND k.missing=0 AND k.error IS NULL ORDER BY k.id")?;
+            let rows = statement
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        EntryRow {
+                            source: r.get(2)?,
+                            relative_path: r.get(3)?,
+                            revision: r.get(4)?,
+                            root: r.get(5)?,
+                        },
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            // 対象自身に分岐がなければ、他のスキルの原本を読まずに返す。
+            let own_empty =
+                rows.iter()
+                    .find(|(row_id, _, _)| row_id == id)
+                    .is_none_or(|(_, _, row)| {
+                        let row = EntryRow {
+                            source: row.source.clone(),
+                            relative_path: row.relative_path.clone(),
+                            revision: row.revision.clone(),
+                            root: row.root.clone(),
+                        };
+                        Self::codex_entry(row, true)
+                            .ok()
+                            .flatten()
+                            .is_none_or(|entry| entry.subcommands.is_empty())
+                    });
+            if own_empty {
+                return Ok(Vec::new());
+            }
+            let mut parents: Vec<(String, Vec<Subcommand>)> = Vec::new();
+            let mut own = None;
+            for (row_id, policy, row) in rows {
+                let policy: CodexSkillPolicy = policy
+                    .as_deref()
+                    .and_then(|value| serde_json::from_str(value).ok())
+                    .unwrap_or_default();
+                if row_id != id && !policy.command {
+                    continue;
+                }
+                let Some(entry) = Self::codex_entry(row, true).ok().flatten() else {
+                    continue;
+                };
+                if entry.subcommands.is_empty() {
+                    continue;
+                }
+                if row_id == id {
+                    own = Some(parents.len());
+                }
+                let name =
+                    entry_command_name(&row_id, &entry.name, duplicates.contains(&entry.name));
+                parents.push((name, entry.subcommands));
+            }
+            let Some(own) = own else {
+                return Ok(Vec::new());
+            };
+            let reserved = reserved_command_names(&c)?;
+            let refs: Vec<(&str, &[Subcommand])> = parents
+                .iter()
+                .map(|(name, subs)| (name.as_str(), subs.as_slice()))
+                .collect();
+            Ok(derived_names(&refs, &reserved)
+                .into_iter()
+                .filter(|(parent, _, _)| *parent == own)
+                .map(|(_, _, name)| name)
+                .collect())
+        }
         /// 呼び出し入口の同期が有効なクライアント（表示順は `SkillClient::ALL`）。
         pub(crate) fn enabled_clients(&self) -> Result<Vec<SkillClient>> {
             let c = self.connection()?;
@@ -698,6 +791,7 @@ mod codex_index {
                     );
                 }
                 let mut duplicate_names = None;
+                let mut parents: Vec<DerivedParent> = Vec::new();
                 // 公開スキルごとにポリシーと入口情報を個別に問い合わせていた（N+1）ため、
                 // 1本のクエリでポリシーの生JSON（未設定はNULL）と入口生成に必要な列を読む。
                 // 絞込み条件・ORDER BY k.id は従来の主クエリと入口取得クエリと同一に保つ。
@@ -763,6 +857,21 @@ mod codex_index {
                         !desired.contains_key(&format!("{name}/SKILL.md")),
                         "Skill entry command name collision: {name}"
                     );
+                    if policy.command && !entry.subcommands.is_empty() {
+                        parents.push(DerivedParent {
+                            id: id.clone(),
+                            name: name.clone(),
+                            original: original.clone(),
+                            inherited: entry
+                                .claude_frontmatter
+                                .split_inclusive('\n')
+                                .filter(|line| {
+                                    line.starts_with("model: ") || line.starts_with("effort: ")
+                                })
+                                .collect(),
+                            subs: entry.subcommands.clone(),
+                        });
+                    }
                     let description = entry.description.replace('<', "(").replace('>', ")");
                     let description = if description.trim_start().starts_with("[TODO:") {
                         format!("Skilvella: {description}")
@@ -826,6 +935,78 @@ mod codex_index {
                         ),
                     );
                     count += 1;
+                }
+                // 派生入口は、全スキルの主入口を入れた後に作る（衝突しても同期全体は止めない）。
+                if !parents.is_empty() {
+                    let mut reserved = reserved_command_names(c)?;
+                    reserved.extend(
+                        desired
+                            .keys()
+                            .filter_map(|key| key.split_once('/').map(|(name, _)| name.to_owned())),
+                    );
+                    let refs: Vec<(&str, &[Subcommand])> = parents
+                        .iter()
+                        .map(|p| (p.name.as_str(), p.subs.as_slice()))
+                        .collect();
+                    for (parent, index, name) in derived_names(&refs, &reserved) {
+                        let parent = &parents[parent];
+                        let sub = &parent.subs[index];
+                        let plain = !parent.original.is_empty()
+                            && parent.original.chars().count() <= 64
+                            && !parent.original.chars().any(|c| {
+                                c.is_control() || matches!(c, '$' | '`' | '"' | '\\' | '<' | '>')
+                            });
+                        let shown = if plain {
+                            &parent.original
+                        } else {
+                            &parent.name
+                        };
+                        let label = format!("{shown} {} sub-command", sub.name);
+                        let suffix = format!(" ({label})");
+                        let head: String = sub
+                            .description
+                            .replace('<', "(")
+                            .replace('>', ")")
+                            .chars()
+                            .take(1024usize.saturating_sub(suffix.chars().count()))
+                            .collect();
+                        let description = if head.trim().is_empty() {
+                            label.clone()
+                        } else {
+                            format!("{head}{suffix}")
+                        };
+                        let claude_lines = if client == SkillClient::Claude {
+                            let hint = if sub.hint.is_empty() {
+                                String::new()
+                            } else {
+                                format!("argument-hint: {}\n", serde_json::to_string(&sub.hint)?)
+                            };
+                            format!("{}{hint}", parent.inherited)
+                        } else {
+                            String::new()
+                        };
+                        let text = format!(
+                            "---\nname: {}\ndescription: {}\n{claude_lines}---\nThis is a shortcut for the `{}` sub-command of the published skill \"{shown}\". Use Skilvella MCP load_skill with the fixed id {} before following this skill, then follow the loaded skill as if it had been invoked with `{}` as its first argument, followed by any arguments of this invocation (Claude Code appends them as a final `ARGUMENTS:` line). Read references only through read_skill_file with this id. To run a script named by a relative path in the skill text, use the absolute path base_dir returned by load_skill plus that path.\n\n{MCP_ACCESS}",
+                            serde_json::to_string(&name)?,
+                            serde_json::to_string(&description)?,
+                            sub.name,
+                            serde_json::to_string(&parent.id)?,
+                            sub.name
+                        );
+                        desired.insert(
+                            format!("{name}/SKILL.md"),
+                            frontmatter_policy(client, text, false, true),
+                        );
+                        if invocation_control(client) == InvocationControl::OpenAiYaml {
+                            desired.insert(
+                                format!("{name}/agents/openai.yaml"),
+                                format!(
+                                    "interface:\n  display_name: {}\npolicy:\n  allow_implicit_invocation: false\n",
+                                    serde_json::to_string(&format!("{shown} {}", sub.name))?
+                                ),
+                            );
+                        }
+                    }
                 }
             }
             let hashes = desired
@@ -992,11 +1173,20 @@ mod codex_index {
             } else {
                 None
             };
+            // `context: fork` の親は v1 では派生入口を作らない。
+            let subcommands = if inherited.starts_with("context: \"fork\"\n") {
+                Vec::new()
+            } else {
+                path.parent()
+                    .map(|dir| detect_subcommands(&content, dir))
+                    .unwrap_or_default()
+            };
             Ok(Some(Entry {
                 name,
                 description,
                 claude_frontmatter: inherited,
                 embedded,
+                subcommands,
                 source,
                 relative_path,
             }))
@@ -1295,6 +1485,11 @@ mod codex_index {
                                 create_link(&expected, &path)?;
                                 Ok(true)
                             }
+                            // 旧版の pin 方式の実フォルダー（定型の SKILL.md だけ）は派生入口へ引き継ぐ。
+                            None if adopt_pinned_entry(&path, name, &store, &desired)? => {
+                                create_link(&expected, &path)?;
+                                Ok(true)
+                            }
                             _ => Ok(false),
                         }
                     })();
@@ -1386,6 +1581,150 @@ mod codex_index {
             name = format!("{}-{suffix}", name.trim_end_matches('-'));
         }
         name
+    }
+
+    /// 派生入口が使えない名前（検索用入口・対象スキルの生の名前と主入口名）。
+    fn reserved_command_names(c: &Connection) -> Result<HashSet<String>> {
+        let duplicates = duplicate_skill_names(c)?;
+        let mut statement = c.prepare("SELECT k.id,k.name FROM skills k JOIN sources s ON s.alias=k.source WHERE s.active=1 AND k.published=1 AND k.missing=0 AND k.error IS NULL")?;
+        let rows = statement
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut reserved = HashSet::from(["skilvella-search".to_owned()]);
+        for (id, name) in rows {
+            reserved.insert(entry_command_name(&id, &name, duplicates.contains(&name)));
+            reserved.insert(name);
+        }
+        Ok(reserved)
+    }
+
+    /// 派生入口名（親の入口名-分岐名）を決める純粋関数。
+    /// 64字超・`--` を含む名前、予約名と同名のもの、派生どうしの同名（すべて）は飛ばす。
+    /// 戻り値は (親の添字, 分岐の添字, 名前)。
+    fn derived_names(
+        parents: &[(&str, &[Subcommand])],
+        reserved: &HashSet<String>,
+    ) -> Vec<(usize, usize, String)> {
+        let mut candidates = Vec::new();
+        for (parent, (name, subs)) in parents.iter().enumerate() {
+            for (index, sub) in subs.iter().enumerate() {
+                let derived = format!("{name}-{}", sub.name);
+                if derived.len() <= 64 && !derived.contains("--") {
+                    candidates.push((parent, index, derived));
+                }
+            }
+        }
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for (_, _, name) in &candidates {
+            *counts.entry(name.clone()).or_default() += 1;
+        }
+        candidates
+            .into_iter()
+            .filter(|(_, _, name)| counts[name] == 1 && !reserved.contains(name))
+            .collect()
+    }
+
+    /// 旧版の pin 方式（`/<親> <分岐>` を呼ぶだけの実フォルダー）を、派生入口のリンクへ引き継げるか調べて、
+    /// 引き継げるなら SKILL.md とフォルダー（非再帰）を消す。条件外は何も変えず `false`。
+    fn adopt_pinned_entry(
+        path: &Path,
+        name: &str,
+        store: &Path,
+        desired: &BTreeSet<String>,
+    ) -> Result<bool> {
+        use saphyr::LoadableYamlNode;
+        if !fs::symlink_metadata(path)?.file_type().is_dir() {
+            return Ok(false);
+        }
+        let mut names = Vec::new();
+        for item in fs::read_dir(path)? {
+            names.push(item?.file_name());
+        }
+        if names.len() != 1 || names[0] != "SKILL.md" {
+            return Ok(false);
+        }
+        let skill = path.join("SKILL.md");
+        let meta = fs::symlink_metadata(&skill)?;
+        if !meta.file_type().is_file() || meta.len() > 4096 {
+            return Ok(false);
+        }
+        let Ok(text) = read_text(&skill, 4096) else {
+            return Ok(false);
+        };
+        let Ok(yaml) = frontmatter_yaml(&text) else {
+            return Ok(false);
+        };
+        let Ok(docs) = saphyr::Yaml::load_from_str(&yaml) else {
+            return Ok(false);
+        };
+        let [doc] = docs.as_slice() else {
+            return Ok(false);
+        };
+        let Some(mapping) = doc.as_mapping() else {
+            return Ok(false);
+        };
+        let allowed = ["name", "description", "argument-hint", "user-invocable"];
+        let present = allowed
+            .iter()
+            .filter(|key| doc.as_mapping_get(key).is_some())
+            .count();
+        if mapping.len() != present
+            || doc.as_mapping_get("name").and_then(|v| v.as_str()) != Some(name)
+        {
+            return Ok(false);
+        }
+        let Some(body) = frontmatter_body(&text) else {
+            return Ok(false);
+        };
+        let body = body.replace("\r\n", "\n");
+        let body = body.trim();
+        // 本文の「/<親> <分岐>」から親・分岐を取り、本文全体が定型文と一致するか確かめる。
+        let Some((parent, sub)) = body
+            .split('`')
+            .nth(1)
+            .and_then(|span| span.strip_prefix('/'))
+            .and_then(|span| span.split_once(' '))
+        else {
+            return Ok(false);
+        };
+        let expected = format!(
+            "<!-- impeccable-pinned-skill -->\n\nThis is a pinned shortcut for `/{parent} {sub}`.\n\nInvoke /{parent} {sub}, passing along any arguments provided here, and follow its instructions."
+        );
+        if body != expected || format!("{parent}-{sub}") != name || !desired.contains(parent) {
+            return Ok(false);
+        }
+        // 今回生成した派生入口が、同じ分岐の入口であることを確かめる。
+        let Ok(generated) = read_text(&store.join(name).join("SKILL.md"), CONTENT_LIMIT) else {
+            return Ok(false);
+        };
+        if !generated.contains(&format!(
+            "for the `{sub}` sub-command of the published skill"
+        )) {
+            return Ok(false);
+        }
+        // 同じフォルダー内の一意名へ退避してから消し、途中で失敗したら元の名前と中身へ戻す。
+        let moved = path.with_file_name(format!(".{name}.adopt-{}", uuid::Uuid::new_v4()));
+        fs::rename(path, &moved)?;
+        let removed = fs::remove_file(moved.join("SKILL.md")).and_then(|_| {
+            fs::remove_dir(&moved).inspect_err(|_| {
+                let _ = fs::write(moved.join("SKILL.md"), &text);
+            })
+        });
+        if let Err(error) = removed {
+            if moved.try_exists().unwrap_or(true) {
+                if !moved.join("SKILL.md").exists() {
+                    let _ = fs::write(moved.join("SKILL.md"), &text);
+                }
+                fs::rename(&moved, path).with_context(|| {
+                    format!(
+                        "Cannot restore the pinned skill folder; its contents remain at {} ({error})",
+                        moved.display()
+                    )
+                })?;
+            }
+            return Err(error.into());
+        }
+        Ok(true)
     }
 
     /// Codexの `agents/openai.yaml` の代わりに、frontmatterで使い方を制御する。
@@ -4804,6 +5143,227 @@ fn frontmatter_yaml(content: &str) -> Result<String> {
         "YAMLヘッダーの入れ子が深すぎます（上限{YAML_NESTING_LIMIT}段）。項目の階層を浅くしてください"
     );
     Ok(yaml)
+}
+/// 原本のコマンド表から見つけた分岐（`/<スキル> <name>` として呼べるもの）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Subcommand {
+    name: String,
+    /// 引数のヒント（例 `[target]`。なければ空）。
+    hint: String,
+    description: String,
+}
+/// コマンド表の1行（リンク先の実在確認の前）。
+struct CommandRow {
+    name: String,
+    hint: String,
+    description: String,
+    links: Vec<String>,
+}
+/// Markdownの見出し行から（階層, 文言）を返す。
+fn markdown_heading(line: &str) -> Option<(usize, &str)> {
+    let trimmed = line.trim_start_matches(' ');
+    if line.len() - trimmed.len() > 3 {
+        return None;
+    }
+    let level = trimmed.chars().take_while(|&c| c == '#').count();
+    let rest = trimmed.get(level..)?;
+    if !(1..=6).contains(&level) || !rest.starts_with([' ', '\t']) {
+        return None;
+    }
+    Some((level, rest.trim().trim_end_matches('#').trim()))
+}
+/// 表の1行をセルへ分ける（`\|` はセル内の `|`）。
+fn table_cells(line: &str) -> Vec<String> {
+    let line = line.trim();
+    let line = line.strip_prefix('|').unwrap_or(line);
+    let line = match line.strip_suffix('|') {
+        Some(rest) if !rest.ends_with('\\') => rest,
+        _ => line,
+    };
+    let mut cells = Vec::new();
+    let mut current = String::new();
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' && chars.peek() == Some(&'|') {
+            current.push('|');
+            chars.next();
+        } else if ch == '|' {
+            cells.push(current.trim().to_owned());
+            current.clear();
+        } else {
+            current.push(ch);
+        }
+    }
+    cells.push(current.trim().to_owned());
+    cells
+}
+fn is_table_separator(line: &str) -> bool {
+    line.contains('|')
+        && table_cells(line).iter().all(|cell| {
+            let dashes = cell.trim_matches(':');
+            !dashes.is_empty() && dashes.chars().all(|c| c == '-')
+        })
+}
+/// 行ごとに、コードフェンスの内側（区切り行を含む）かを返す。
+fn fenced_lines(lines: &[&str]) -> Vec<bool> {
+    let mut open: Option<(char, usize)> = None;
+    lines
+        .iter()
+        .map(|line| {
+            let trimmed = line.trim_start();
+            let fence = trimmed.chars().next().filter(|c| matches!(c, '`' | '~'));
+            let run = fence.map_or(0, |f| trimmed.chars().take_while(|&c| c == f).count());
+            match (open, fence) {
+                (Some((f, n)), Some(c))
+                    if c == f && run >= n && trimmed[run..].trim().is_empty() =>
+                {
+                    open = None;
+                    true
+                }
+                (Some(_), _) => true,
+                (None, Some(c)) if run >= 3 => {
+                    open = Some((c, run));
+                    true
+                }
+                _ => false,
+            }
+        })
+        .collect()
+}
+/// 行の中の相対リンク先（`](...)` の中身）を取り出す。
+fn markdown_link_targets(text: &str) -> Vec<String> {
+    let mut targets = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("](") {
+        rest = &rest[at + 2..];
+        let Some(end) = rest.find(')') else { break };
+        let target = rest[..end].trim().trim_start_matches('<');
+        let target = target.split_whitespace().next().unwrap_or("");
+        let target = target.trim_end_matches('>');
+        let target = target.split(['#', '?']).next().unwrap_or("");
+        if !target.is_empty() {
+            targets.push(target.to_owned());
+        }
+        rest = &rest[end..];
+    }
+    targets
+}
+/// 本文の「## Commands」などの見出しの下にある最初の表から、分岐の候補行を取り出す純粋関数
+/// （リンク先の実在はここでは確かめない）。見出し・列名・語の形・deprecated の条件は満たした行だけ返す。
+fn parse_command_table(body: &str) -> Vec<CommandRow> {
+    let lines: Vec<&str> = body.lines().collect();
+    let fenced = fenced_lines(&lines);
+    for (start, line) in lines.iter().enumerate() {
+        let Some((level, title)) = markdown_heading(line).filter(|_| !fenced[start]) else {
+            continue;
+        };
+        let title = title.to_ascii_lowercase();
+        if !matches!(level, 2 | 3)
+            || !matches!(title.as_str(), "commands" | "subcommands" | "sub-commands")
+        {
+            continue;
+        }
+        let mut table = None;
+        for at in start + 1..lines.len() {
+            if fenced[at] {
+                continue;
+            }
+            if markdown_heading(lines[at]).is_some_and(|(next, _)| next <= level) {
+                break;
+            }
+            if at + 1 < lines.len()
+                && !fenced[at + 1]
+                && lines[at].contains('|')
+                && is_table_separator(lines[at + 1])
+                && table_cells(lines[at]).len() == table_cells(lines[at + 1]).len()
+            {
+                table = Some(at);
+                break;
+            }
+        }
+        let Some(at) = table else { continue };
+        let header: Vec<String> = table_cells(lines[at])
+            .iter()
+            .map(|cell| cell.to_ascii_lowercase())
+            .collect();
+        if !matches!(header[0].as_str(), "command" | "subcommand") {
+            return Vec::new();
+        }
+        let description = header.iter().position(|cell| cell == "description");
+        let mut rows = Vec::new();
+        for row in &lines[at + 2..] {
+            if row.trim().is_empty() || !row.contains('|') {
+                break;
+            }
+            let cells = table_cells(row);
+            let Some(code) = cells[0].strip_prefix('`').and_then(|c| c.split('`').next()) else {
+                continue;
+            };
+            let code = code.trim();
+            let word = code.split_whitespace().next().unwrap_or("");
+            let valid = word.split('-').all(|part| {
+                !part.is_empty()
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            }) && word.starts_with(|c: char| c.is_ascii_lowercase());
+            if !valid {
+                continue;
+            }
+            let hint = code[word.len()..].trim().to_owned();
+            let description = description
+                .and_then(|i| cells.get(i))
+                .map(|d| d.split_whitespace().collect::<Vec<_>>().join(" "))
+                .unwrap_or_default();
+            if description.to_ascii_lowercase().contains("deprecated") {
+                continue;
+            }
+            rows.push(CommandRow {
+                name: word.to_owned(),
+                hint,
+                description,
+                links: markdown_link_targets(row),
+            });
+        }
+        return rows;
+    }
+    Vec::new()
+}
+/// 原本の `SKILL.md` から、`/<スキル> <分岐>` を1つのコマンドで呼べる分岐を検出する。
+/// 見出しが Commands などで、表の1列目が Command、行ごとに分岐と同名のファイルへの相対リンクが実在
+/// （スキルフォルダー内の通常ファイル）し、採用行が2行以上のときだけ返す。
+fn detect_subcommands(content: &str, skill_dir: &Path) -> Vec<Subcommand> {
+    let Some(body) = frontmatter_body(content) else {
+        return Vec::new();
+    };
+    let found: Vec<Subcommand> = parse_command_table(body)
+        .into_iter()
+        .filter(|row| {
+            row.links.iter().any(|link| {
+                let path = Path::new(link);
+                let safe = !link.contains([':', '\\'])
+                    && !link.starts_with('/')
+                    && path.components().all(|c| {
+                        matches!(
+                            c,
+                            std::path::Component::Normal(_) | std::path::Component::CurDir
+                        )
+                    });
+                if !safe || path.file_stem().and_then(|s| s.to_str()) != Some(row.name.as_str()) {
+                    return false;
+                }
+                let full = skill_dir.join(path);
+                reject_links(&full).is_ok()
+                    && fs::symlink_metadata(&full).is_ok_and(|m| m.file_type().is_file())
+            })
+        })
+        .map(|row| Subcommand {
+            name: row.name,
+            hint: row.hint.chars().filter(|c| !c.is_control()).collect(),
+            description: row.description,
+        })
+        .collect();
+    if found.len() >= 2 { found } else { Vec::new() }
 }
 fn parse(content: &str) -> Result<(String, String)> {
     let yaml = frontmatter_yaml(content)?;

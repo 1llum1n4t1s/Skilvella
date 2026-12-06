@@ -42,6 +42,8 @@ To avoid double loading, keep skills outside agents' standard discovery paths.
 
 Under "Settings" → "Invocation entry sync", choose Codex, Claude Code, Grok, Cursor, GitHub Copilot, or Devin. Per skill, choose "Usage": Search only (default), Command suggestions only, Automatic selection only, or both. The command (`$name` for Codex, `/name` elsewhere) is shown in the list; bulk changes work per selection or per source.
 
+Sub-commands found in the command table (`## Commands`) of a skill's original `SKILL.md` can be called as one command joined to the skill name, such as `/impeccable-polish`. These shortcuts are created only when the parent's usage includes command suggestions, and they are never selected automatically. A hand-made pinned folder of the same name is replaced if it meets the conditions.
+
 Entries live under each client's folder (such as `~/.claude/skilvella/skills`), linked into `skills` where needed. Same-name skills are never overwritten; conflicts show as sync errors. The Claude Code entry carries safe frontmatter (`context: fork`, `agent`, `model`, `effort`, …), and a `context: fork` skill embeds its body unless it uses `!` commands or `CLAUDE_SKILL_DIR`. Disabling sync removes only Skilvella's entries.
 
 <a id="display-settings"></a>

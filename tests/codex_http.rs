@@ -1053,6 +1053,60 @@ async fn skill_pages_show_invocation_commands_matching_exported_entries() {
     assert!(detail.contains("「自動選択のみ」のため、選んだ同期先にはコマンドがありません。"));
 }
 
+/// 原本のコマンド表から見つけたサブコマンドが、コマンド候補のスキルの詳細にだけ出ることを確かめる。
+#[tokio::test]
+async fn detail_page_shows_subcommand_shortcuts_only_for_command_policy() {
+    use skilvella::model::SkillClient;
+    let root = common::isolated_root("subcommands");
+    let home = root.join("home");
+    let skill = root.join("source/x");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(skill.join("reference")).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: x\ndescription: Test x\n---\n## Commands\n\n| Command | Description | Reference |\n| --- | --- | --- |\n| `polish [target]` | Polish it | [reference/polish.md](reference/polish.md) |\n| `audit` | Audit it | [reference/audit.md](reference/audit.md) |\n",
+    )
+    .unwrap();
+    for name in ["polish", "audit"] {
+        fs::write(skill.join(format!("reference/{name}.md")), "Reference\n").unwrap();
+    }
+    let library = Library::open_for_user(&root.join("data"), &home, None).unwrap();
+    library.add_source("test", &root.join("source")).unwrap();
+    let id = library
+        .search(Default::default(), false)
+        .unwrap()
+        .skills
+        .first()
+        .unwrap()
+        .id
+        .clone();
+    library.set_published(&id, true).unwrap();
+    library.set_codex_policy(&id, false, true).unwrap();
+    library
+        .set_clients_enabled(&[(SkillClient::Codex, true), (SkillClient::Claude, true)])
+        .unwrap();
+    assert!(library.sync_summary().unwrap().last_error.is_empty());
+
+    let state = AppState::new(library);
+    let server = common::HttpServer::start(state.clone()).await;
+    let client = Client::new();
+    let get = || {
+        let client = client.clone();
+        let url = format!("{}/skills/{id}", server.base);
+        async move { client.get(url).send().await.unwrap().text().await.unwrap() }
+    };
+    let detail = get().await;
+    for name in ["x-polish", "x-audit"] {
+        assert!(detail.contains(&format!(">/{name}</code>")), "{name}");
+        assert!(detail.contains(&format!(">${name}</code>")), "{name}");
+    }
+    assert!(detail.contains("サブコマンドの呼び出し"));
+
+    state.library.set_codex_policy(&id, false, false).unwrap();
+    let detail = get().await;
+    assert!(!detail.contains("x-polish") && !detail.contains("サブコマンドの呼び出し"));
+}
+
 #[tokio::test]
 async fn library_tabs_switch_between_search_and_bulk_forms() {
     let root = common::isolated_root("library-tabs");

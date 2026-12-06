@@ -270,6 +270,8 @@
   "公開状態を変更できませんでした。": "Impossible de modifier l'état de publication.",
   "新しいバージョンの起動を確認できませんでした。しばらく待ってからページを再読み込みしてください。": "Impossible de confirmer le démarrage de la nouvelle version. Patientez un instant, puis rechargez la page.",
   "呼び出しコマンド": "Commandes d’appel",
+  "サブコマンドの呼び出し": "Raccourcis de sous-commandes",
+  "原本のコマンド表から見つけたサブコマンドを、スキル名に続けて1つのコマンドで呼び出せます。自動選択はされません。": "Les sous-commandes trouvées dans le tableau des commandes de l’original peuvent être appelées comme une seule commande jointe au nom de la compétence. Elles ne sont jamais sélectionnées automatiquement.",
   "クライアントの入力欄でこのコマンドを入力すると、このスキルを呼び出せます。": "Saisissez cette commande dans la zone de saisie du client pour appeler cette compétence.",
   "「検索のみ」のため、コマンドはありません。コマンドで呼び出すには、下の使い方で「コマンド候補のみ」か「自動選択＋コマンド候補」を選んでください。": "Aucune commande, car le mode est « Recherche seule ». Pour l’appeler par commande, choisissez ci-dessous « Suggestions de commandes seules » ou « Sélection automatique + suggestions de commandes ».",
   "同期先が選ばれていないため、コマンドはありません。": "Aucune commande, car aucune cible de synchronisation n’est sélectionnée.",
