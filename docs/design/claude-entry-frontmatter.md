@@ -10,7 +10,7 @@ Claude Codeの入口だけが原本のfrontmatterの一部を引き継ぎます�
 
 ## `context: fork` の本文の埋め込み
 
-`context: fork` の入口は、案内文の代わりに原本の `SKILL.md` の本文をそのまま埋め込みます。案内文方式は親の文脈を節約するためですが、fork のスキル本文は fork 先にしか届かず、fork 先が案内文を無視した事例もあったためです。前には「`load_skill` で読み直さず、相対リンク・`references`・`scripts` は固定 id の `read_skill_file` で読む」旨を、後ろには `ARGUMENTS:` 行の扱いと `load_skill` 手順を除くMCP案内を付けます。埋め込む入口に限り `arguments`（空白区切りの文字列か文字列の配列）も引き継ぎ、`$ARGUMENTS`・`$0`・`$name` の置換はClaude Codeが行います。
+`context: fork` の入口は、案内文の代わりに原本の `SKILL.md` の本文をそのまま埋め込みます。案内文方式は親の文脈を節約するためですが、fork のスキル本文は fork 先にしか届かず、fork 先が案内文を無視した事例もあったためです。前には「`load_skill` で読み直さず、相対リンク・`references` は固定 id の `read_skill_file` で読み、相対パスのスクリプトは原本フォルダーの絶対パス（`load_skill` の `base_dir` と同じ値。`$`・バッククォート・引用符・制御文字を含むパスは埋め込まず従来の案内文へ戻す）を基準に実行する」旨を、後ろには `ARGUMENTS:` 行の扱いと `load_skill` 手順を除くMCP案内を付けます。埋め込む入口に限り `arguments`（空白区切りの文字列か文字列の配列）も引き継ぎ、`$ARGUMENTS`・`$0`・`$name` の置換はClaude Codeが行います。
 
 次のときは埋め込まず案内文に戻ります。
 

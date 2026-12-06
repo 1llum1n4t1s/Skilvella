@@ -2,8 +2,8 @@ use crate::model::*;
 mod remote_url;
 mod codex_index {
     use super::{
-        CONTENT_LIMIT, Library, atomic_write, parse, put, read_text, reject_links, revision,
-        safe_join, setting, setting_json,
+        CONTENT_LIMIT, Library, atomic_write, parse, plain_path, put, read_text, reject_links,
+        revision, safe_join, setting, setting_json,
     };
     use crate::model::{CodexSkillPolicy, CodexSyncSettings, SkillClient};
     use anyhow::{Context, Result, bail, ensure};
@@ -52,6 +52,8 @@ mod codex_index {
     struct Embedded {
         body: String,
         frontmatter: String,
+        /// 原本フォルダーの絶対パス（前置き文へ埋め込む）。
+        base_dir: String,
     }
     /// 入口生成に必要な索引の列（`export_codex` の主クエリ1本で読む）。
     struct EntryRow {
@@ -62,10 +64,10 @@ mod codex_index {
     }
 
     // 個別の入口と検索の入口で、直接接続・集約接続の案内を共通化する。
-    const MCP_ACCESS: &str = "MCP tool access: use the connected Skilvella tools directly when available, including their advertised namespace. If Toolport is available, use toolport_search_tools to discover each required capability (query: load_skill, read_skill_file, or search_skills), then invoke the exact returned tool name with toolport_call_tool, passing the tool parameters inside arguments. Do not guess a server prefix or treat a tool missing from the initial tool list as a disconnected MCP. If the Toolport helpers are deferred, discover them in the available tool inventory first. Only report MCP as unavailable after tool discovery or an actual MCP request fails; include that failure. Load one skill at a time; follow load_skill next until null and concatenate all content before acting. Read each needed reference one at a time with read_skill_file, retrieving every byte page of each needed line range before acting and using next_start_line only when more lines are needed; concatenate byte pages directly and insert a newline between line windows; keep start_line and max_lines unchanged for next_text_offset, then set start_line to next_start_line and reset text_offset to 0; pass returned revisions on continuation. Never replace MCP retrieval with local skill files.\n";
+    const MCP_ACCESS: &str = "MCP tool access: use the connected Skilvella tools directly when available, including their advertised namespace. If Toolport is available, use toolport_search_tools to discover each required capability (query: load_skill, read_skill_file, or search_skills), then invoke the exact returned tool name with toolport_call_tool, passing the tool parameters inside arguments. Do not guess a server prefix or treat a tool missing from the initial tool list as a disconnected MCP. If the Toolport helpers are deferred, discover them in the available tool inventory first. Only report MCP as unavailable after tool discovery or an actual MCP request fails; include that failure. Load one skill at a time; follow load_skill next until null and concatenate all content before acting. Read each needed reference one at a time with read_skill_file, retrieving every byte page of each needed line range before acting and using next_start_line only when more lines are needed; concatenate byte pages directly and insert a newline between line windows; keep start_line and max_lines unchanged for next_text_offset, then set start_line to next_start_line and reset text_offset to 0; pass returned revisions on continuation. To run a script named by a relative path in the skill text, use the absolute path base_dir (returned by load_skill) plus that path; the Skilvella server never executes anything. Never replace MCP retrieval with local skill files.\n";
 
-    /// 本文を埋め込む入口の前置き文（`{}` は固定idのJSON表記）。`$` を含めない。
-    const EMBEDDED_PREAMBLE: &str = "Skilvella embedded the published skill with the fixed id {} below. Do not read it again with load_skill. The files this skill refers to (relative links, references, scripts) are not in this folder; read them with read_skill_file using this id.";
+    /// 本文を埋め込む入口の前置き文（`{id}` は固定idのJSON表記、`{base_dir}` は原本フォルダーの絶対パス）。`$` を含めない。
+    const EMBEDDED_PREAMBLE: &str = "Skilvella embedded the published skill with the fixed id {id} below. Do not read it again with load_skill. Its original folder is \"{base_dir}\": run a relative script path in the skill text (for example scripts/tool) as that folder plus the path. Read the other files this skill refers to (relative links, references) with read_skill_file using this id. The Skilvella server never executes anything.";
     /// 本文を埋め込む入口の末尾注記。`MCP_ACCESS` から load_skill の手順を除いた版。`$` を含めない。
     const EMBEDDED_NOTES: &str = "If a final `ARGUMENTS:` line follows, use it as this skill's input.\nMCP tool access: use the connected Skilvella tools directly when available, including their advertised namespace. If Toolport is available, use toolport_search_tools to discover the required capability (query: read_skill_file), then invoke the exact returned tool name with toolport_call_tool, passing the tool parameters inside arguments. Do not guess a server prefix or treat a tool missing from the initial tool list as a disconnected MCP. If the Toolport helpers are deferred, discover them in the available tool inventory first. Only report MCP as unavailable after tool discovery or an actual MCP request fails; include that failure. Read each needed reference one at a time with read_skill_file, retrieving every byte page of each needed line range before acting and using next_start_line only when more lines are needed; concatenate byte pages directly and insert a newline between line windows; keep start_line and max_lines unchanged for next_text_offset, then set start_line to next_start_line and reset text_offset to 0; pass returned revisions on continuation. Never replace MCP retrieval with local skill files.\n";
 
@@ -790,7 +792,9 @@ mod codex_index {
                             let text = format!(
                                 "---\nname: {name_json}\ndescription: {description_json}\n{}---\n{}\n\n{body}\n{EMBEDDED_NOTES}",
                                 e.frontmatter,
-                                EMBEDDED_PREAMBLE.replace("{}", &id_json)
+                                EMBEDDED_PREAMBLE
+                                    .replace("{id}", &id_json)
+                                    .replace("{base_dir}", &e.base_dir)
                             );
                             frontmatter_policy(client, text, policy.automatic, policy.command)
                         })
@@ -799,7 +803,7 @@ mod codex_index {
                         Some(text) => text,
                         None => {
                             let text = format!(
-                                "---\nname: {}\ndescription: {}\n{inherited}---\nUse Skilvella MCP load_skill with the fixed id {} before following this skill. Read references only through read_skill_file with this id. If this invocation came with arguments (Claude Code appends them as a final `ARGUMENTS:` line), use them as the loaded skill's arguments: fill its argument placeholders, or treat them as its input if it has none.\n\n{MCP_ACCESS}",
+                                "---\nname: {}\ndescription: {}\n{inherited}---\nUse Skilvella MCP load_skill with the fixed id {} before following this skill. Read references only through read_skill_file with this id. To run a script named by a relative path in the skill text, use the absolute path base_dir returned by load_skill plus that path. If this invocation came with arguments (Claude Code appends them as a final `ARGUMENTS:` line), use them as the loaded skill's arguments: fill its argument placeholders, or treat them as its input if it has none.\n\n{MCP_ACCESS}",
                                 name_json, description_json, id_json
                             );
                             frontmatter_policy(client, text, policy.automatic, policy.command)
@@ -969,10 +973,21 @@ mod codex_index {
             }
             let inherited = claude_frontmatter(&content, false);
             // 本文の埋め込みはClaude Codeの同期だけで使う。
+            // 原本フォルダーのパスを前置き文へそのまま書くため、`$`・バッククォート・引用符・制御文字を
+            // 含むパスは埋め込まず従来の案内文へ戻す（Claude Codeの置換や書式を壊さないため）。
+            let base_dir = path.parent().map(plain_path).filter(|dir| {
+                !dir.is_empty()
+                    && !dir
+                        .chars()
+                        .any(|c| c.is_control() || matches!(c, '$' | '`' | '"'))
+            });
             let embedded = if claude && inherited.starts_with("context: \"fork\"\n") {
-                embeddable_body(&content).map(|body| Embedded {
-                    body: body.to_owned(),
-                    frontmatter: claude_frontmatter(&content, true),
+                base_dir.and_then(|base_dir| {
+                    embeddable_body(&content).map(|body| Embedded {
+                        body: body.to_owned(),
+                        frontmatter: claude_frontmatter(&content, true),
+                        base_dir,
+                    })
                 })
             } else {
                 None
@@ -3972,7 +3987,9 @@ impl Library {
         } else {
             Vec::new()
         };
+        let base_dir = path.parent().map(plain_path).unwrap_or_default();
         Ok(SkillDetail {
+            base_dir,
             codex_policy: Self::codex_policy_on(&c, id)?,
             summary,
             needs_rescan,

@@ -659,17 +659,25 @@ fn render(locale: Locale, t: impl Template) -> Response {
 struct ErrorPage<'a> {
     locale: Locale,
     message: &'a str,
+    not_found: bool,
 }
 fn error(locale: Locale, status: StatusCode, key: &str) -> Response {
     error_page(locale, status, locale.text(key))
 }
 fn error_page(locale: Locale, status: StatusCode, message: &str) -> Response {
+    error_page_with(locale, status, message, false)
+}
+fn error_page_with(locale: Locale, status: StatusCode, message: &str, not_found: bool) -> Response {
     (
         status,
         Html(
-            ErrorPage { locale, message }
-                .render()
-                .unwrap_or_else(|_| locale.text("エラー").into()),
+            ErrorPage {
+                locale,
+                message,
+                not_found,
+            }
+            .render()
+            .unwrap_or_else(|_| locale.text("エラー").into()),
         ),
     )
         .into_response()
@@ -685,7 +693,32 @@ fn csrf_error(locale: Locale, state: &AppState, token: &str) -> Option<Response>
         ))
     }
 }
+/// 対象のスキルがDBにない（IDが変わった・フォルダーが外された）場合の判定。
+fn is_skill_not_found(e: &anyhow::Error) -> bool {
+    e.chain()
+        .any(|cause| cause.to_string() == "Skill not found")
+}
+/// 画面の取得（GET）で対象が無いときだけ404にする。操作（POST）の失敗は従来どおり400。
+fn lookup_failure(locale: Locale, e: anyhow::Error) -> Response {
+    if is_skill_not_found(&e) {
+        return error_page_with(locale, StatusCode::NOT_FOUND, "", true);
+    }
+    failure(locale, e)
+}
+/// 対象の取得元（フォルダー）がDBにない・無効な場合の判定。
+fn is_source_not_found(e: &anyhow::Error) -> bool {
+    e.chain()
+        .any(|cause| cause.to_string() == "Source not found")
+}
+const SOURCE_NOT_FOUND: &str =
+    "この取得元（フォルダー）は見つかりません。外されたか、別の操作で変更された可能性があります。";
 fn failure(locale: Locale, e: anyhow::Error) -> Response {
+    if is_skill_not_found(&e) {
+        return error_page_with(locale, StatusCode::BAD_REQUEST, "", true);
+    }
+    if is_source_not_found(&e) {
+        return error(locale, StatusCode::BAD_REQUEST, SOURCE_NOT_FOUND);
+    }
     error_page(
         locale,
         StatusCode::BAD_REQUEST,
@@ -693,9 +726,19 @@ fn failure(locale: Locale, e: anyhow::Error) -> Response {
     )
 }
 fn with_detail(locale: Locale, key: &str, error: anyhow::Error) -> String {
-    let detail = format!("{error:#}");
-    // ライブラリが返す定型文は辞書に訳がある。辞書にない技術的な詳細は原文のまま入れる。
-    let detail = locale.text(&detail);
+    // 対象のスキルがない場合は、内部の英語文言（DBの「Query returned no rows」）を出さない。
+    let detail = if is_skill_not_found(&error) {
+        locale
+            .text("このスキルは見つかりません。再スキャンでIDが変わったか、フォルダーが外された可能性があります。")
+            .to_owned()
+    } else if is_source_not_found(&error) {
+        locale.text(SOURCE_NOT_FOUND).to_owned()
+    } else {
+        let detail = format!("{error:#}");
+        // ライブラリが返す定型文は辞書に訳がある。辞書にない技術的な詳細は原文のまま入れる。
+        locale.text(&detail).to_owned()
+    };
+    let detail = detail.as_str();
     locale.format(key, &[("detail", detail)])
 }
 fn encoded(s: &str) -> String {
@@ -1889,7 +1932,7 @@ async fn detail_page(
                     ),
                 },
             ),
-            None => failure(locale, e),
+            None => lookup_failure(locale, e),
         },
     }
 }

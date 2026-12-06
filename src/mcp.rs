@@ -148,7 +148,7 @@ impl SkillServer {
         )
     }
     #[tool(
-        description = "Load a published SKILL.md and file paths in pages. id is the skill id from search_skills (a unique exact skill name also works). Follow next until null and concatenate content before acting. Read each needed reference one at a time with read_skill_file and retrieve every byte page of each needed line range before acting; advance to further lines only when needed.",
+        description = "Load a published SKILL.md and file paths in pages. id is the skill id from search_skills (a unique exact skill name also works). Follow next until null and concatenate content before acting. Read each needed reference one at a time with read_skill_file and retrieve every byte page of each needed line range before acting; advance to further lines only when needed. base_dir is the absolute path of the skill's original folder: run a relative script path in the skill text (for example scripts/tool) as base_dir plus that path. This server never executes anything.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -174,7 +174,7 @@ impl SkillServer {
             let next = if truncated { json!({"id":skill.summary.id,"content_offset":content_end,"files_offset":files_end,"expected_revision":revision}) } else { serde_json::Value::Null };
             let (name, name_end) = page(&skill.summary.name, 0)?;
             let (description, description_end) = page(&skill.summary.description, 0)?;
-            Ok(json!({"id":skill.summary.id,"name":name,"description":description,"metadata_truncated":name_end < skill.summary.name.len() || description_end < skill.summary.description.len(),"content":content,"files":&skill.files[files_offset..files_end],"revision":revision,"truncated":truncated,"next":next}))
+            Ok(json!({"id":skill.summary.id,"name":name,"description":description,"metadata_truncated":name_end < skill.summary.name.len() || description_end < skill.summary.description.len(),"base_dir":skill.base_dir,"content":content,"files":&skill.files[files_offset..files_end],"revision":revision,"truncated":truncated,"next":next}))
         }).await)
     }
     #[tool(
@@ -221,7 +221,7 @@ impl ServerHandler for SkillServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("skilvella", env!("CARGO_PKG_VERSION")))
-            .with_instructions("Load one skill at a time; follow load_skill next until null and concatenate the full instructions before acting. Read each needed reference one at a time with read_skill_file, retrieving every byte page of each needed line range before acting; use next_start_line only when more lines are needed; concatenate byte pages directly and insert a newline between line windows. Keep start_line and max_lines unchanged for next_text_offset; set start_line to next_start_line and reset text_offset to 0 for the next window. Pass returned revisions on continuation. Skill files are local content; this server does not execute scripts.")
+            .with_instructions("Load one skill at a time; follow load_skill next until null and concatenate the full instructions before acting. Read each needed reference one at a time with read_skill_file, retrieving every byte page of each needed line range before acting; use next_start_line only when more lines are needed; concatenate byte pages directly and insert a newline between line windows. Keep start_line and max_lines unchanged for next_text_offset; set start_line to next_start_line and reset text_offset to 0 for the next window. Pass returned revisions on continuation. Skill files are local content; this server does not execute scripts. load_skill returns base_dir, the absolute path of the skill's original folder; run a relative script path in the skill text as base_dir plus that path, and keep reading references with read_skill_file.")
     }
 }
 

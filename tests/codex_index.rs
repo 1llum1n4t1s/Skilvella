@@ -76,6 +76,8 @@ fn explicit_automatic_search_only_and_publication_preserve_the_original() {
         assert!(instructions.contains("parameters inside arguments"));
         assert!(instructions.contains("available tool inventory"));
         assert!(instructions.contains("Never replace MCP retrieval with local skill files"));
+        assert!(instructions.contains("absolute path base_dir"));
+        assert!(instructions.contains("never executes anything"));
     }
     assert!(
         fs::read_to_string(entry(&base, &id).join("agents/openai.yaml"))
@@ -1371,6 +1373,26 @@ fn assert_legacy(claude: &str) {
 }
 
 #[test]
+fn fork_claude_entry_falls_back_when_the_source_path_has_unsafe_characters() {
+    for unsafe_name in ["source$dir", "source`dir"] {
+        let (base, library, _id) = embed_setup();
+        // 原本フォルダーのパスに `$` かバッククォートがあると、埋め込まず従来の入口へ戻る。
+        let moved = base.join(unsafe_name);
+        fs::create_dir_all(moved.join("one")).unwrap();
+        fs::write(
+            moved.join("one/SKILL.md"),
+            "---\nname: original\ndescription: A useful skill\ncontext: fork\n---\nEMBED ME\n",
+        )
+        .unwrap();
+        library.relocate_source("source", &moved).unwrap();
+        library.sync_codex_entries().unwrap();
+        let claude = claude_entry_text(&base);
+        assert_legacy(&claude);
+        assert!(!claude.contains("EMBED ME"), "{claude}");
+    }
+}
+
+#[test]
 fn fork_claude_entry_automatic_only_adds_one_user_invocable_false() {
     let (base, library, id) = embed_setup();
     library.set_codex_policy(&id, true, false).unwrap();
@@ -1400,6 +1422,19 @@ fn fork_claude_entry_embeds_the_original_body() {
     assert!(claude.contains(body), "{claude}");
     assert!(claude.contains("read_skill_file"), "{claude}");
     assert!(claude.contains(&format!("\"{id}\"")), "{claude}");
+    // 原本フォルダーの絶対パスが前置き文へ入り、プレースホルダーは残らない。
+    let source_dir = base.join("source/one").canonicalize().unwrap();
+    let source_dir = source_dir.to_string_lossy();
+    let source_dir = source_dir.strip_prefix(r"\\?\").unwrap_or(&source_dir);
+    assert!(
+        claude.contains(&format!("original folder is \"{source_dir}\"")),
+        "{claude}"
+    );
+    assert!(
+        !claude.contains("{base_dir}") && !claude.contains("{id}"),
+        "{claude}"
+    );
+    assert!(!claude.contains("not in this folder"), "{claude}");
     assert!(!claude.contains("load_skill with the fixed id"), "{claude}");
     assert!(claude.contains("`ARGUMENTS:`"), "{claude}");
     assert!(claude.ends_with(LEGACY_TAIL), "{claude}");

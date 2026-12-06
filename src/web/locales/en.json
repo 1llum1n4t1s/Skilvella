@@ -157,6 +157,8 @@
   "参照先を変更": "Change reference",
   "変更中…": "Changing…",
   "操作を完了できませんでした": "The operation could not be completed",
+  "このスキルは見つかりません。再スキャンでIDが変わったか、フォルダーが外された可能性があります。": "This skill was not found. Its ID may have changed after a rescan, or its folder may have been removed.",
+  "この取得元（フォルダー）は見つかりません。外されたか、別の操作で変更された可能性があります。": "This source folder was not found. It may have been removed or changed by another operation.",
   "接続・権限の復旧後に保存を再試行": "Retry saving after restoring access",
   "未保存の変更": "Unsaved changes",
   "操作の確認": "Confirm operation",

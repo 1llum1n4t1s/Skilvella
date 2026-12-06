@@ -203,6 +203,113 @@ async fn initial_html_is_localized_without_javascript() {
     assert!(body.contains("<title>Library · Skilvella</title>"));
 }
 
+/// 保存時にスキルが消えていても、下書きは保持し、内部の英語文言ではなく専用文言を出す。
+#[tokio::test]
+async fn draft_page_for_missing_skill_keeps_draft_and_hides_internal_error() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(".work/test-http")
+        .join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(root.join("skills")).unwrap();
+    let library = Library::open(&root.join("data")).unwrap();
+    library.add_source("local", &root.join("skills")).unwrap();
+    let state = AppState::new(library);
+    let server = common::HttpServer::start(state.clone()).await;
+    let response = common::form_post(
+        &Client::new(),
+        format!("{}/skills/no-such-id/content", server.base),
+    )
+    .header(header::ACCEPT_LANGUAGE, "ja")
+    .body(format!(
+        "csrf={}&content=DRAFT-BODY&revision=r1",
+        state.csrf
+    ))
+    .send()
+    .await
+    .unwrap();
+    let body = response.text().await.unwrap();
+    assert!(body.contains("DRAFT-BODY"));
+    assert!(body.contains("このスキルは見つかりません。再スキャンでIDが変わったか、フォルダーが外された可能性があります。"));
+    assert!(!body.contains("Query returned no rows"));
+    assert!(!body.contains("Skill not found"));
+
+    // 復元: 履歴もスキルもない場合は、再表示も失敗して404の専用画面になる。
+    let response = common::form_post(
+        &Client::new(),
+        format!("{}/skills/no-such-id/restore", server.base),
+    )
+    .header(header::ACCEPT_LANGUAGE, "ja")
+    .body(format!("csrf={}&history_id=1&revision=r1", state.csrf))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = response.text().await.unwrap();
+    assert!(body.contains("このスキルは見つかりません。"));
+    assert!(!body.contains("Query returned no rows"));
+    assert!(!body.contains("Skill not found"));
+    assert!(!body.contains("History entry not found"));
+
+    // 作成: create_skill に「Skill not found」を返す経路はなく、存在しない取得元は
+    // 「Source not found」で、スキル用の文言にはしない。
+    let response = common::form_post(&Client::new(), format!("{}/skills/create", server.base))
+        .header(header::ACCEPT_LANGUAGE, "ja")
+        .body(format!(
+            "csrf={}&source=nope&relative_dir=x&content=---%0Aname%3A%20x%0Adescription%3A%20y%0A---%0A",
+            state.csrf
+        ))
+        .send()
+        .await
+        .unwrap();
+    let body = response.text().await.unwrap();
+    assert!(body.contains("作成できませんでした"));
+    assert!(body.contains(
+        "この取得元（フォルダー）は見つかりません。外されたか、別の操作で変更された可能性があります。"
+    ));
+    assert!(!body.contains("このスキルは見つかりません。"));
+    assert!(!body.contains("Skill not found"));
+    assert!(!body.contains("Source not found"));
+    assert!(!body.contains("Query returned no rows"));
+}
+
+/// 存在しないスキルのURLは404で、内部の英語文言ではなく利用者向けの文言と戻るボタンを返す。
+#[tokio::test]
+async fn missing_skill_page_shows_user_facing_message_with_404() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(".work/test-http")
+        .join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(root.join("skills")).unwrap();
+    let library = Library::open(&root.join("data")).unwrap();
+    library.add_source("local", &root.join("skills")).unwrap();
+    let server = common::HttpServer::start(AppState::new(library)).await;
+    for (language, message) in [
+        (
+            "ja",
+            "このスキルは見つかりません。再スキャンでIDが変わったか、フォルダーが外された可能性があります。",
+        ),
+        (
+            "en",
+            "This skill was not found. Its ID may have changed after a rescan, or its folder may have been removed.",
+        ),
+    ] {
+        let response = Client::new()
+            .get(format!("{}/skills/no-such-id", server.base))
+            .header(header::ACCEPT_LANGUAGE, language)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let body = response.text().await.unwrap();
+        assert!(body.contains(message), "{language}");
+        assert!(body.contains("class=\"notice danger\""), "{language}");
+        assert!(
+            body.contains("<a class=\"button\" href=\"/\">"),
+            "{language}"
+        );
+        assert!(!body.contains("Query returned no rows"), "{language}");
+        assert!(!body.contains("Skill not found"), "{language}");
+    }
+}
+
 #[tokio::test]
 async fn language_cookie_requires_csrf_and_is_scoped_to_the_port() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))

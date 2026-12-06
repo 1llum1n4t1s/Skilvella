@@ -242,6 +242,20 @@ async fn browser_management_and_mcp_share_publication_and_live_files() {
     )
     .await;
     assert_eq!(search["structuredContent"]["total"], 0);
+    // 未公開のスキルは load_skill がエラーになり、原本フォルダーのパスを一切返さない。
+    let unpublished_load = rpc(
+        &client,
+        &base_url,
+        88,
+        "tools/call",
+        json!({"name":"load_skill","arguments":{"id":id}}),
+    )
+    .await;
+    assert_eq!(unpublished_load["isError"], true);
+    let unpublished_text = unpublished_load.to_string();
+    let work_name = base.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(!unpublished_text.contains("base_dir"), "{unpublished_text}");
+    assert!(!unpublished_text.contains(&work_name), "{unpublished_text}");
     let published = common::post_form(
         &client,
         &format!("{base_url}/skills/{id}/metadata"),
@@ -272,6 +286,30 @@ async fn browser_management_and_mcp_share_publication_and_live_files() {
     )
     .await;
     assert_eq!(loaded["structuredContent"]["content"], original);
+    // 公開済みなら base_dir は実在する原本フォルダー（SKILL.md のある場所）を指し、続きのページでも同じ値になる。
+    let base_dir = PathBuf::from(loaded["structuredContent"]["base_dir"].as_str().unwrap());
+    assert!(base_dir.is_absolute(), "{base_dir:?}");
+    assert!(
+        !base_dir.to_string_lossy().starts_with(r"\\?\"),
+        "{base_dir:?}"
+    );
+    assert!(base_dir.join("SKILL.md").is_file(), "{base_dir:?}");
+    assert_eq!(
+        base_dir.canonicalize().unwrap(),
+        source.join("example").canonicalize().unwrap()
+    );
+    let next_page = rpc(
+        &client,
+        &base_url,
+        89,
+        "tools/call",
+        json!({"name":"load_skill","arguments":loaded["structuredContent"]["next"]}),
+    )
+    .await;
+    assert_eq!(
+        next_page["structuredContent"]["base_dir"],
+        loaded["structuredContent"]["base_dir"]
+    );
     let mut short_files: Vec<String> = loaded["structuredContent"]["files"]
         .as_array()
         .unwrap()

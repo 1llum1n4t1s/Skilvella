@@ -157,6 +157,8 @@
   "参照先を変更": "Referenz ändern",
   "変更中…": "Wird geändert…",
   "操作を完了できませんでした": "Der Vorgang konnte nicht abgeschlossen werden",
+  "このスキルは見つかりません。再スキャンでIDが変わったか、フォルダーが外された可能性があります。": "Dieser Skill wurde nicht gefunden. Seine ID hat sich nach einem erneuten Scan möglicherweise geändert oder sein Ordner wurde entfernt.",
+  "この取得元（フォルダー）は見つかりません。外されたか、別の操作で変更された可能性があります。": "Diese Quelle (Ordner) wurde nicht gefunden. Sie wurde möglicherweise entfernt oder durch einen anderen Vorgang geändert.",
   "接続・権限の復旧後に保存を再試行": "Nach Wiederherstellung des Zugriffs erneut speichern",
   "未保存の変更": "Ungespeicherte Änderungen",
   "操作の確認": "Vorgang bestätigen",

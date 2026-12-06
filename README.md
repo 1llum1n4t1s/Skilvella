@@ -33,7 +33,7 @@ Register `http://127.0.0.1:7465/mcp` with a Streamable HTTP client (read-only).
 | Tool | Purpose |
 | --- | --- |
 | `search_skills` | Search published skills |
-| `load_skill` | Get `SKILL.md` and its reference list by ID; continue with `next` until null |
+| `load_skill` | Get `SKILL.md`, its reference list and `base_dir` (the skill's original folder, for running relative script paths) by ID; continue with `next` until null |
 | `read_skill_file` | Get reference text by line; continue with the returned `next` |
 
 To avoid double loading, keep skills outside agents' standard discovery paths.

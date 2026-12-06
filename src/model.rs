@@ -166,6 +166,10 @@ pub struct SkillDetail {
     pub revision: String,
     pub files: Vec<String>,
     pub history: Vec<HistoryEntry>,
+    /// スキルの原本フォルダー（`SKILL.md` のあるフォルダー）の絶対パス。
+    /// 公開判定を通ったMCPの `load_skill` だけが返し、画面・APIの直列化には含めない。
+    #[serde(skip)]
+    pub base_dir: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Default)]

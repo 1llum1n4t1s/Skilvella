@@ -24,6 +24,7 @@
   --on-accent: light-dark(#ffffff, #06191d);
   --danger: light-dark(#b91c1c, #ef6a6e);
   --danger-bg: light-dark(rgb(185 28 28 / .08), rgb(239 106 110 / .12));
+  --danger-line: light-dark(rgb(185 28 28 / .3), rgb(239 106 110 / .3));
   --warning: light-dark(#92590a, #e5a93d);
   --warning-bg: light-dark(rgb(180 110 0 / .1), rgb(229 169 61 / .12));
   --warning-line: light-dark(rgb(146 89 10 / .3), rgb(229 169 61 / .3));
@@ -171,6 +172,7 @@ code { font-size: 12px; }
   background: var(--published-bg); color: var(--ink); line-height: 24px; overflow-wrap: anywhere;
 }
 .notice.warning { background: var(--warning-bg); border-color: var(--warning-line); border-left-color: var(--warning); }
+.notice.danger { background: var(--danger-bg); border-color: var(--danger-line); border-left-color: var(--danger); }
 .notice p { margin: 0; }
 .notice p + p { margin-top: 8px; }
 
