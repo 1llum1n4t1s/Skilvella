@@ -644,6 +644,30 @@ async fn browser_management_and_mcp_share_publication_and_live_files() {
         .status(),
         StatusCode::OK
     );
+    let preview = common::post_form(
+        &client,
+        &format!("{base_url}/preview"),
+        &[
+            ("csrf", &token),
+            (
+                "content",
+                "---\nname: hidden-header\ndescription: hidden\n---\n# Visible body\n\n| a | b |\n|---|---|\n| 1 | 2 |\n",
+            ),
+        ],
+    )
+    .await
+    .text()
+    .await
+    .unwrap();
+    assert!(preview.contains("Visible body"), "{preview}");
+    assert!(
+        preview.contains("<table>") && preview.contains("<td>1</td>"),
+        "{preview}"
+    );
+    assert!(
+        !preview.contains("hidden-header") && !preview.contains("<hr"),
+        "{preview}"
+    );
     fs::write(
         source.join("example/SKILL.md"),
         "invalid external replacement",
@@ -724,7 +748,7 @@ async fn directory_settings_forms_and_icons_work_over_http() {
             && page.contains("action=\"/sources/directory\"")
             && page.contains("data-folder-browse")
     );
-    // 一覧の使い方は各スキル行の select だけで、旧移行フォームなどの mode select は無い。
+    // 一覧の呼び出し方式は各スキル行の select だけで、旧移行フォームなどの mode select は無い。
     assert_eq!(
         page.matches("<select name=\"mode\"").count(),
         page.matches("class=\"codex-policy-form\"").count()

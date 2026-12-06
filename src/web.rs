@@ -375,7 +375,7 @@ async fn set_codex_policy(
         return error(
             locale,
             StatusCode::BAD_REQUEST,
-            "使い方を選択してください。",
+            "呼び出し方式を選択してください。",
         );
     };
     let key = id.clone();
@@ -782,7 +782,7 @@ struct Notice {
 impl Notice {
     fn text(&self, locale: Locale) -> String {
         let key = match self.message.as_str() {
-            "codex-saved" => "使い方を保存しました。同期状態を確認してください。",
+            "codex-saved" => "呼び出し方式を保存しました。同期状態を確認してください。",
             "source-renamed" => "表示名を保存しました。",
             "source-removed" => "登録を解除しました。元のフォルダーとファイルは保持されています。",
             "missing-forgotten" => {
@@ -886,6 +886,10 @@ struct IndexPage {
     next: String,
 }
 impl IndexPage {
+    /// 読み取りエラーがYAMLヘッダーの行を指しているとき、詳細画面の編集欄で選ぶ行番号。
+    fn error_line(&self, error: &str) -> Option<usize> {
+        crate::library::yaml_error_line(error)
+    }
     /// 一覧の行に出す呼び出しコマンド（クライアント名, コマンド）。
     /// 使い方が「検索のみ」の行も返し、表示の切替は画面側（`data-command-visible`）で行う。
     fn skill_commands(&self, id: &str) -> Vec<(String, String)> {
@@ -1624,7 +1628,7 @@ fn bulk_settings(
     let codex = if mode.is_empty() {
         None
     } else {
-        Some(codex_mode(mode).ok_or("使い方を選択してください。")?)
+        Some(codex_mode(mode).ok_or("呼び出し方式を選択してください。")?)
     };
     Ok((published, codex))
 }
@@ -1659,7 +1663,7 @@ async fn bulk(
         return error(
             locale,
             StatusCode::BAD_REQUEST,
-            "変更する公開状態・追加タグ・使い方のいずれかを指定してください。",
+            "変更する公開状態・追加タグ・呼び出し方式のいずれかを指定してください。",
         );
     }
     match state
@@ -1745,7 +1749,7 @@ async fn repository_bulk(
         return error(
             locale,
             StatusCode::BAD_REQUEST,
-            "変更する公開状態・使い方を指定してください。",
+            "変更する公開状態・呼び出し方式を指定してください。",
         );
     }
     match state
@@ -1817,6 +1821,10 @@ struct DetailPage {
     dirty: bool,
 }
 impl DetailPage {
+    /// 読み取りエラーがYAMLヘッダーの行を指しているとき、編集欄で選ぶ行番号。
+    fn error_line(&self, error: &str) -> Option<usize> {
+        crate::library::yaml_error_line(error)
+    }
     /// 履歴の理由IDを表示名にする。未知の値は保存された文字列をそのまま表示する。
     fn history_reason<'a>(&self, reason: &'a str) -> &'a str {
         match reason {
@@ -2155,7 +2163,12 @@ fn markdown(content: &str) -> String {
         parse_document,
     };
     let arena = Arena::new();
-    let options = Options::default();
+    let mut options = Options::default();
+    // 先頭のYAMLヘッダー（front matter）は本文ではないため、描画しない。
+    options.extension.front_matter_delimiter = Some("---".to_string());
+    options.extension.table = true;
+    options.extension.strikethrough = true;
+    options.extension.tasklist = true;
     let root = parse_document(&arena, content, &options);
     for node in root.descendants() {
         let mut data = node.data.borrow_mut();

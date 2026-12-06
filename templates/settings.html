@@ -30,8 +30,9 @@
 <div class="stack">{% for client in clients %}{% if !client.shown %}<label class="checkbox"><input type="checkbox" name="{{ client.key }}" value="true" {% if client.settings.enabled %}checked{% endif %}> {{ client.label }}</label>
 {% endif %}{% endfor %}<p class="note">{{ locale.text("このPCで設定フォルダーが見つからなかったクライアントです。") }}</p></div></details>{% endif %}
 </fieldset>
-<p class="note">{{ locale.text("選んだクライアントごとに呼び出し入口を生成します。有効にすると検索用スキル skilvella-search が常に候補に表示されます。各スキルの使い方は一覧または詳細画面で選択でき、全ての同期先に共通です。") }}</p>
-<details class="disclosure more-notes"><summary>{{ locale.text("詳しく") }}</summary><div class="stack"><p class="note">{{ locale.text("GrokはCodexとClaude Codeの入口も読み込みます。Grokを有効にすると、使い方の設定を反映したGrok用の入口が優先されます。") }}</p>
+<p class="note">{{ locale.text("選んだクライアントごとに呼び出し入口を生成します。有効にすると検索用スキル skilvella-search が常に候補に表示されます。各スキルの呼び出し方式は一覧または詳細画面で選択でき、全ての同期先に共通です。") }}</p>
+<p class="note">{{ locale.text("同期先は、各スキルの呼び出し方式に従って入口を書き出すクライアントです。") }}</p>
+<details class="disclosure more-notes"><summary>{{ locale.text("詳しく") }}</summary><div class="stack"><p class="note">{{ locale.text("GrokはCodexとClaude Codeの入口も読み込みます。Grokを有効にすると、呼び出し方式の設定を反映したGrok用の入口が優先されます。") }}</p>
 <p class="note">{{ locale.text("Cursor・GitHub Copilot・Devinは他のクライアントの探索先（~/.agents/skills・~/.claude/skills・~/.copilot/skills）も読むため、同じ入口が重複して表示されることがあります。") }}</p></div></details>
 <noscript><button type="submit" data-busy="{{ locale.text("保存中…") }}">{{ locale.text("保存") }}</button></noscript></form>
 {# 状態は有効またはエラーありのクライアントだけを表にする。狭い画面ではCSSで行ごとの縦並びにする。 #}

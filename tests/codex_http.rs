@@ -137,8 +137,8 @@ async fn codex_forms_validate_requests_and_preserve_modes() {
         .await
         .unwrap();
     assert!(body.contains("value=\"search\" selected"));
-    assert!(body.contains("使い方"));
-    // 使い方と管理情報は、値を切り替えたときに送る。保存ボタンはJavaScriptなしのときだけ出す。
+    assert!(body.contains("呼び出し方式"));
+    // 呼び出し方式と管理情報は、値を切り替えたときに送る。保存ボタンはJavaScriptなしのときだけ出す。
     for action in [
         format!("action=\"/skills/{id}/codex\""),
         format!("action=\"/skills/{id}/metadata\""),
@@ -313,7 +313,7 @@ async fn codex_forms_validate_requests_and_preserve_modes() {
         .unwrap();
     assert!(row(&listing, second).contains("value=\"automatic\" selected"));
     let aria = row(&listing, second);
-    assert!(aria.contains("<select name=\"mode\" aria-label=\"使い方: second\">"));
+    assert!(aria.contains("<select name=\"mode\" aria-label=\"呼び出し方式: second\">"));
     state.library.set_codex_policy(second, true, false).unwrap();
     let listing = client
         .get(format!("{base}/?repository_source=test&repository="))
@@ -363,8 +363,8 @@ async fn codex_forms_validate_requests_and_preserve_modes() {
         .await
         .unwrap();
     let unknown = row(&listing, untouched);
-    assert!(unknown.contains("不明な設定です。使い方を選んでください。"));
-    // 同じ行には公開状態のラジオもあるため、使い方のフォームだけで未選択を確認する。
+    assert!(unknown.contains("不明な設定です。呼び出し方式を選んでください。"));
+    // 同じ行には公開状態のラジオもあるため、呼び出し方式のフォームだけで未選択を確認する。
     let mode_form = unknown
         .split("class=\"codex-policy-form\"")
         .nth(1)
@@ -431,7 +431,7 @@ async fn codex_forms_validate_requests_and_preserve_modes() {
             format!("{id},{second}"),
             "",
             "unknown",
-            "使い方を選択してください。",
+            "呼び出し方式を選択してください。",
         ),
         (
             String::new(),
@@ -449,7 +449,7 @@ async fn codex_forms_validate_requests_and_preserve_modes() {
             format!("{id},{second}"),
             "",
             "",
-            "変更する公開状態・追加タグ・使い方のいずれかを指定してください。",
+            "変更する公開状態・追加タグ・呼び出し方式のいずれかを指定してください。",
         ),
     ] {
         let response = common::form_post(&client, &bulk_url)
@@ -1108,7 +1108,7 @@ async fn detail_page_shows_subcommand_shortcuts_only_for_command_policy() {
 }
 
 #[tokio::test]
-async fn library_tabs_switch_between_search_and_bulk_forms() {
+async fn library_shows_filter_fold_and_bulk_bar_after_the_list() {
     let root = common::isolated_root("library-tabs");
     let home = root.join("home");
     let source = root.join("source");
@@ -1131,30 +1131,18 @@ async fn library_tabs_switch_between_search_and_bulk_forms() {
     };
 
     let body = get("/").await;
-    assert_eq!(body.matches("role=\"tablist\"").count(), 1);
-    assert_eq!(body.matches("role=\"tab\"").count(), 2);
-    assert_eq!(body.matches("role=\"tabpanel\"").count(), 2);
-    // タブ操作はJavaScriptで出す。無効なときは両方の欄を従来どおり表示する。
-    assert!(body.contains("aria-label=\"表示する操作\" data-library-tablist hidden>"));
-    for (tab, panel) in [
-        ("search", "library-panel-search"),
-        ("bulk", "library-panel-bulk"),
-    ] {
-        let tab_id = format!("library-tab-{tab}");
-        assert!(body.contains(&format!("id=\"{tab_id}\"")));
-        assert!(body.contains(&format!("aria-controls=\"{panel}\"")));
-        assert!(body.contains(&format!("id=\"{panel}\" aria-labelledby=\"{tab_id}\"")));
-    }
-    assert!(
-        body.contains("id=\"library-tab-search\" class=\"library-tab\" aria-selected=\"true\"")
-    );
-    assert!(body.contains("id=\"library-tab-bulk\" class=\"library-tab\" aria-selected=\"false\""));
-    assert!(!body.contains("data-library-panel=\"search\" hidden"));
-    let search_panel = body.find("data-library-panel=\"search\"").unwrap();
-    let bulk_panel = body.find("data-library-panel=\"bulk\"").unwrap();
+    // タブは使わない。絞り込みは開いた状態の折りたたみ欄で、一括変更は一覧の後ろの操作バーに置く。
+    assert!(!body.contains("role=\"tablist\"") && !body.contains("role=\"tabpanel\""));
+    assert!(body.contains("<details class=\"disclosure filter-fold\" data-filter-fold open>"));
+    let table_end = body.find("</table>").unwrap();
     let search_form = body.find("class=\"search-panel\"").unwrap();
     let bulk_form = body.find("id=\"bulk-form\"").unwrap();
-    assert!(search_panel < search_form && search_form < bulk_panel && bulk_panel < bulk_form);
+    assert!(search_form < table_end && table_end < bulk_form);
+    assert!(body.contains("action=\"/bulk\" id=\"bulk-form\" class=\"bulk-bar\""));
+    assert!(body.contains("id=\"selected-ids\"") && body.contains("name=\"codex_mode\""));
+    // 見出しは文書の先頭から h1 の順に並べ、サイドバーの見出しは見出し要素にしない。
+    assert!(body.find("<h1>").unwrap() < body.find("<h2").unwrap_or(usize::MAX));
+    assert!(body.contains("<p id=\"folder-nav-heading\" class=\"sidebar-title\">"));
     // 即時絞り込みは入力欄の属性と状態欄で有効になる。JavaScriptが無くても従来の検索フォームのまま送信できる。
     assert!(body.contains("data-filter-input>"));
     assert!(body.contains("data-filter-status role=\"status\" aria-live=\"polite\" hidden>"));

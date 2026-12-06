@@ -796,6 +796,7 @@ fn yaml_errors_show_file_location_and_cause_without_exposing_invalid_skills() {
     let indexed = library.search(SearchQuery::default(), false).unwrap();
     let error = indexed.skills[0].error.as_ref().unwrap();
     assert!(error.contains("SKILL.md の6行目・3列目"), "{error}");
+    assert_eq!(skilvella::library::yaml_error_line(error), Some(6));
     assert!(error.contains("項目名が重複") && error.contains("role: orchestrator"));
     assert_eq!(
         library.detail(&id, false).unwrap().summary.error.as_ref(),

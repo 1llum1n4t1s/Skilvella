@@ -1,30 +1,4 @@
 "use strict";
-// 一覧のスキル名と詳細の見出しを、画面遷移でつなぐ。対応しないブラウザーでは何も起きない。
-// 名前を付けるのは同時に1要素だけなので、view-transition-name は固定の1つで足りる（CSS の [data-vt]）。
-(() => {
-  const skillIdOf = url => {
-    const match = /^\/skills\/([^/]+)$/.exec(new URL(url, location.href).pathname);
-    return match && match[1] !== "new" ? match[1] : null;
-  };
-  // 詳細の見出し、または一覧の該当行のスキル名のどちらか一方だけに名前を付ける。
-  // 名前は遷移の間だけ付ける（常時付けると、静止画の文字の描画が変わるため）。
-  const markRow = id => {
-    const target = document.querySelector("h1.detail-title")
-      ?? (id ? [...document.querySelectorAll("a.skill-name")].find(a => skillIdOf(a.href) === id) : null);
-    target?.setAttribute("data-vt", "");
-  };
-  const clear = () => document.querySelectorAll("[data-vt]").forEach(el => el.removeAttribute("data-vt"));
-  window.addEventListener("pageswap", event => {
-    if (event.viewTransition && event.activation?.entry) markRow(skillIdOf(event.activation.entry.url));
-  });
-  window.addEventListener("pagereveal", event => {
-    const from = window.navigation?.activation?.from;
-    if (!event.viewTransition || !from) return;
-    markRow(skillIdOf(from.url));
-    event.viewTransition.finished.then(clear, clear);
-  });
-  window.addEventListener("pageshow", event => { if (event.persisted) clear(); });
-})();
 (() => {
   const languageSelector = document.querySelector("[data-language-selector]");
   // 旧版のブラウザー設定は、最初のGETで同じ接続先のCookieへ引き継ぐ。
@@ -287,44 +261,32 @@
   const isShown = input => !input.closest("tr")?.hidden;
   let policyPending = false;
   let policyUncertain = false;
-  // 検索と一括変更はタブで切り替える。JavaScriptが無効なときは両方を表示する。
-  const tabList = document.querySelector("[data-library-tablist]");
-  const tabs = tabList ? [...tabList.querySelectorAll("[data-library-tab]")] : [];
-  const bulkTab = tabList?.querySelector("[data-library-tab=bulk]");
-  const bulkTabLabel = bulkTab?.textContent ?? "";
-  const tabStorageKey = "skilvella-library-tab";
-  function selectTab(name, focus = false) {
-    for (const tab of tabs) {
-      const active = tab.dataset.libraryTab === name;
-      tab.setAttribute("aria-selected", String(active));
-      tab.tabIndex = active ? 0 : -1;
-      document.getElementById(tab.getAttribute("aria-controls")).hidden = !active;
-      if (active && focus) tab.focus();
-    }
-    try { sessionStorage.setItem(tabStorageKey, name); } catch { /* 保存できなくてもタブは切り替える。 */ }
+  // 絞り込み欄は狭い幅では折りたたむ（条件を指定中なら開いたまま）。広い幅では常に開く。
+  // JavaScriptが無効なときは開いたままで、従来どおり使える。
+  const filterFold = document.querySelector("[data-filter-fold]");
+  if (filterFold) {
+    const narrow = window.matchMedia("(max-width: 600px)");
+    const filterActive = () => [...filterFold.querySelectorAll("input[name=q], input[name=tag], input[name=category]")].some(input => input.value.trim() !== "")
+      || (filterFold.querySelector("select[name=status]")?.value ?? "present") !== "present";
+    if (narrow.matches && !filterActive()) filterFold.open = false;
+    narrow.addEventListener("change", event => { if (!event.matches) filterFold.open = true; });
   }
-  if (tabs.length) {
-    let remembered = null;
-    try { remembered = sessionStorage.getItem(tabStorageKey); } catch { /* 保存値なしで開始する。 */ }
-    tabList.hidden = false;
-    selectTab(tabs.some(tab => tab.dataset.libraryTab === remembered) ? remembered : "search");
-    tabList.addEventListener("click", event => {
-      const tab = event.target instanceof Element ? event.target.closest("[data-library-tab]") : null;
-      if (tab) selectTab(tab.dataset.libraryTab);
-    });
-    tabList.addEventListener("keydown", event => {
-      const current = tabs.indexOf(document.activeElement);
-      const target = { ArrowRight: current + 1, ArrowLeft: current - 1, Home: 0, End: tabs.length - 1 }[event.key];
-      if (current < 0 || target === undefined) return;
-      event.preventDefault();
-      selectTab(tabs[(target + tabs.length) % tabs.length].dataset.libraryTab, true);
-    });
+  // 一括変更は、行を選んでいる間だけ一覧の下端に固定の操作バーを出す。JavaScriptが無効なときは通常の位置に表示する。
+  const bulkBar = document.getElementById("bulk-form");
+  bulkBar?.classList.add("is-floating");
+  // 狭い幅では入力欄を畳み、要約を押したときだけ開く。広い幅では常に開く。入力欄は畳んでも送信される。
+  const bulkFields = bulkBar?.querySelector(".bulk-fields");
+  if (bulkFields) {
+    const narrowBar = window.matchMedia("(max-width: 600px)");
+    bulkFields.open = !narrowBar.matches;
+    narrowBar.addEventListener("change", event => { bulkFields.open = !event.matches; });
   }
+  selectionChanged();
   function selectionChanged() {
     // 絞り込みで隠れた行は、選択・一括変更の対象にしない。
     const visibleChecks = checks.filter(isShown);
     const count = visibleChecks.filter(input => input.checked).length;
-    if (bulkTab) bulkTab.textContent = count > 0 ? t("bulk-tab-count", { count }) : bulkTabLabel;
+    if (bulkBar) bulkBar.hidden = count === 0;
     const label = document.getElementById("selection-count");
     if (label) label.textContent = t("selected", { count });
     const submit = document.getElementById("bulk-submit");
@@ -337,17 +299,27 @@
   // サーバー側と同じく、空白区切りの全語を小文字化して部分一致で照合する（全角・半角は同一視しない）。
   const filterInput = document.querySelector("[data-filter-input]");
   const filterStatus = document.querySelector("[data-filter-status]");
+  // 「/」で絞り込み欄へ移動する。入力中・修飾キー付き・変換中は何もしない。折りたたまれていれば開く。
+  if (filterInput) {
+    document.addEventListener("keydown", event => {
+      if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || event.defaultPrevented) return;
+      const target = event.target;
+      if (target instanceof Element && target.closest("input, textarea, select, [contenteditable]:not([contenteditable=false])")) return;
+      event.preventDefault();
+      if (filterFold) filterFold.open = true;
+      filterInput.focus();
+      filterInput.select();
+    });
+  }
   const filterRows = [...document.querySelectorAll(".table-wrap tbody tr")];
   if (filterInput && filterStatus && filterRows.length) {
     const haystacks = filterRows.map(row => `${row.querySelector(".skill-name")?.textContent ?? ""} ${row.querySelector(".description")?.textContent ?? ""}`.toLowerCase());
-    const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
     const keyOf = value => value.split(/\s+/).filter(Boolean).map(word => word.toLowerCase()).join(" ");
     const baseKey = keyOf(filterInput.defaultValue);
     filterStatus.hidden = false;
     let applied = baseKey;
     let composing = false;
     let frame = 0;
-    let token = 0;
     const update = (key) => {
       const words = key && key !== baseKey ? key.split(" ") : [];
       let shown = 0;
@@ -356,35 +328,75 @@
         row.hidden = !match;
         if (match) shown += 1;
       });
-      // 状態欄は常に場所を確保し、文言の出入りで下の要素が動かないようにする（遷移中の文字の二重写りを防ぐ）。
+      // 状態欄は常に場所を確保し、文言の出入りで下の要素が動かないようにする。
       filterStatus.textContent = !words.length ? "" : shown ? t("filter-count", { total: filterRows.length, count: shown }) : t("filter-none");
       selectionChanged();
     };
-    function apply(animate) {
+    function apply() {
       frame = 0;
       const key = keyOf(filterInput.value);
       if (key === applied) return;
       applied = key;
-      const canAnimate = animate && typeof document.startViewTransition === "function"
-        && CSS.supports("view-transition-name", "match-element") && !reduceMotion.matches;
-      if (!canAnimate) { update(key); return; }
-      // 行ごとの名前は CSS の match-element が自動で付ける。遷移の間だけ属性で有効にする（インライン style は使わない）。
-      const mine = ++token;
-      document.documentElement.dataset.filtering = "";
-      const transition = document.startViewTransition(() => update(key));
-      const done = () => { if (mine === token) delete document.documentElement.dataset.filtering; };
-      transition.finished.then(done, done);
+      update(key);
     }
     const schedule = () => {
       if (composing || frame) return;
-      frame = requestAnimationFrame(() => apply(true));
+      frame = requestAnimationFrame(apply);
     };
     filterInput.addEventListener("input", schedule);
     filterInput.addEventListener("compositionstart", () => { composing = true; });
     filterInput.addEventListener("compositionend", () => { composing = false; schedule(); });
     // ブラウザーが復元した入力値が、描画済みの行と食い違う場合に合わせる。
-    apply(false);
+    apply();
   }
+  // 保存後の数秒だけ「元に戻す」を出す。押すと直前の値へ戻し、通常の変更と同じ保存経路で送り直す。
+  const undoTimers = new WeakMap();
+  function clearUndo(anchor) {
+    clearTimeout(undoTimers.get(anchor));
+    undoTimers.delete(anchor);
+    anchor.parentElement?.querySelector(":scope > .undo-button")?.remove();
+  }
+  function offerUndo(anchor, revert, refocus) {
+    clearUndo(anchor);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "small undo-button";
+    button.textContent = t("undo");
+    button.addEventListener("click", () => {
+      if (revert() === false) return;
+      clearUndo(anchor);
+    });
+    anchor.after(button);
+    undoTimers.set(anchor, setTimeout(() => {
+      const hadFocus = document.activeElement === button;
+      clearUndo(anchor);
+      if (hadFocus && refocus) refocus();
+    }, 6000));
+  }
+  // 読み取りエラーの「該当行」入口（#line-N）: 編集欄のN行目を選び、見える位置へ移す。
+  const lineEditor = document.querySelector("textarea#content");
+  function gotoLine() {
+    const match = /^#line-(\d+)$/.exec(window.location.hash);
+    if (!match || !lineEditor) return;
+    const line = Number(match[1]);
+    const lines = lineEditor.value.split("\n");
+    if (line < 1 || line > lines.length) return;
+    const start = lines.slice(0, line - 1).reduce((sum, text) => sum + text.length + 1, 0);
+    lineEditor.scrollIntoView({ block: "nearest" });
+    lineEditor.focus({ preventScroll: true });
+    lineEditor.setSelectionRange(start, start + lines[line - 1].length);
+    const height = parseFloat(getComputedStyle(lineEditor).lineHeight) || 20;
+    lineEditor.scrollTop = Math.max(0, (line - 1) * height - lineEditor.clientHeight / 3);
+  }
+  document.querySelectorAll("[data-goto-line]").forEach(link => {
+    link.addEventListener("click", event => {
+      event.preventDefault();
+      history.replaceState(null, "", link.hash);
+      gotoLine();
+    });
+  });
+  window.addEventListener("hashchange", gotoLine);
+  gotoLine();
   const policyForms = [...document.querySelectorAll(".codex-policy-form")];
   let policyNavigation = null;
   document.addEventListener("click", event => {
@@ -421,11 +433,18 @@
     form.querySelector(".codex-policy-status").textContent = t(key);
   }
   policyForms.forEach(form => {
+    const modeStatus = form.querySelector(".codex-policy-status");
+    let savedMode = form.querySelector('select[name="mode"]')?.value ?? "";
+    let undoing = false;
     form.addEventListener("change", async event => {
       if (!(event.target instanceof HTMLSelectElement) || event.target.name !== "mode") return;
-      if (policyPending) return;
+      if (policyPending || policyUncertain) return;
       const selected = event.target;
-      const hadFocus = form.contains(document.activeElement);
+      const previousMode = savedMode;
+      const isUndo = undoing;
+      const active = document.activeElement;
+      const hadFocus = form.contains(active) || active?.previousElementSibling === modeStatus;
+      clearUndo(modeStatus);
       const body = new URLSearchParams(new FormData(form));
       const operation = crypto.randomUUID();
       try {
@@ -433,6 +452,7 @@
       } catch {
         policyUncertain = true;
         selected.value = "";
+        policyForms.forEach(item => { clearUndo(item.querySelector(".codex-policy-status")); });
         policyForms.forEach(item => { item.querySelector("fieldset").disabled = true; });
         document.getElementById("policy-uncertain-warning").hidden = false;
         selectionChanged();
@@ -468,11 +488,22 @@
           }
         });
         policyStatus(form, sync.last_error ? "policy-sync-failed" : !sync.enabled ? "policy-disabled" : "policy-saved");
+        savedMode = selected.value;
+        if (previousMode && !isUndo) {
+          offerUndo(modeStatus, () => {
+            if (policyPending || policyUncertain) return false;
+            undoing = true;
+            selected.value = previousMode;
+            selected.dispatchEvent(new Event("change", { bubbles: true }));
+            undoing = false;
+          });
+        }
       } catch {
         uncertain = true;
         policyUncertain = true;
         form.dataset.policyUncertain = "true";
         selected.value = "";
+        policyForms.forEach(item => { clearUndo(item.querySelector(".codex-policy-status")); });
         policyStatus(form, "policy-unconfirmed");
         document.getElementById("policy-uncertain-warning").hidden = false;
       } finally {
@@ -494,14 +525,21 @@
     const fieldset = form.querySelector("fieldset");
     const status = form.querySelector(".publish-status");
     let saved = form.querySelector('input[name="published"]:checked')?.value ?? "";
+    let undoing = false;
     const showStatus = (text, failed = false) => {
       status.textContent = text;
       status.classList.toggle("error-text", failed);
     };
+    const refocusChecked = () => form.querySelector('input[name="published"]:checked')?.focus({ preventScroll: true });
     form.addEventListener("change", async event => {
       if (!(event.target instanceof HTMLInputElement) || event.target.name !== "published") return;
       const value = event.target.value;
       if (value === saved) return;
+      const previous = saved;
+      const isUndo = undoing;
+      const active = document.activeElement;
+      const hadFocus = form.contains(active) || active?.previousElementSibling === status;
+      clearUndo(status);
       const body = new URLSearchParams(new FormData(form));
       fieldset.disabled = true;
       form.setAttribute("aria-busy", "true");
@@ -518,6 +556,16 @@
           warning.hidden = !result.last_error;
         }
         showStatus(t(result.last_error ? "policy-sync-failed" : "policy-saved"));
+        const before = form.querySelector(`input[name="published"][value="${previous}"]`);
+        if (before && !isUndo) {
+          offerUndo(status, () => {
+            if (fieldset.disabled) return false;
+            undoing = true;
+            before.checked = true;
+            before.dispatchEvent(new Event("change", { bubbles: true }));
+            undoing = false;
+          }, refocusChecked);
+        }
       } catch (error) {
         // 保存できなかった選択は残さず、保存済みの状態へ戻す。
         form.querySelectorAll('input[name="published"]').forEach(input => { input.checked = input.value === saved; });
@@ -526,6 +574,7 @@
         fieldset.disabled = false;
         form.removeAttribute("aria-busy");
         refreshCommands(form);
+        if (hadFocus && (document.activeElement === document.body || document.activeElement === document.documentElement)) refocusChecked();
       }
     });
   });
@@ -547,6 +596,8 @@
     const form = button.form;
     const preview = document.getElementById("preview");
     if (!form || !preview) return;
+    // JSなしでは新しいタブで開くため、既定の文言は「新しいタブでプレビュー」。JSで差し替えるここから更新の文言にする。
+    if (button.dataset.previewLabel) button.textContent = button.dataset.previewLabel;
     const indicator = form.querySelector("[data-preview-status]");
     let running = false;
     let queued = false;

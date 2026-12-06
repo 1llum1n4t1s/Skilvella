@@ -5365,6 +5365,13 @@ fn detect_subcommands(content: &str, skill_dir: &Path) -> Vec<Subcommand> {
         .collect();
     if found.len() >= 2 { found } else { Vec::new() }
 }
+/// `parse` が作るYAMLヘッダーのエラー文から、SKILL.md上の行番号を取り出す。
+/// 画面で編集欄の該当行へ移動する入口に使う。他のエラーでは `None`。
+pub fn yaml_error_line(error: &str) -> Option<usize> {
+    let rest = error.split_once("YAMLヘッダーのエラー（SKILL.md の")?.1;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok().filter(|line| *line > 0)
+}
 fn parse(content: &str) -> Result<(String, String)> {
     let yaml = frontmatter_yaml(content)?;
     let docs = saphyr::Yaml::load_from_str(&yaml).map_err(|error| {

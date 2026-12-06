@@ -484,8 +484,13 @@ async fn repository_bulk_form_validates_input_and_updates_all_selected_pages() {
             "取得元を1件以上選んでください。",
         ),
         (true, "invalid", "invalid", "公開状態が不正です。"),
-        (true, "", "invalid", "使い方を選択してください。"),
-        (true, "", "", "変更する公開状態・使い方を指定してください。"),
+        (true, "", "invalid", "呼び出し方式を選択してください。"),
+        (
+            true,
+            "",
+            "",
+            "変更する公開状態・呼び出し方式を指定してください。",
+        ),
     ] {
         let mut fields = valid.clone();
         fields

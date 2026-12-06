@@ -53,6 +53,7 @@ const CLIENT_KEYS: &[(&str, &str)] = &[
         "保存しました。同期先が選ばれていないため入口には反映されません。",
     ),
     ("policy-saved", "保存しました。"),
+    ("undo", "元に戻す"),
     ("publish-failed", "公開状態を変更できませんでした。"),
     ("dirty", "未保存の変更"),
     ("confirm-title", "操作の確認"),
@@ -68,7 +69,6 @@ const CLIENT_KEYS: &[(&str, &str)] = &[
     ),
     ("eligible", "対象:"),
     ("selected", "{count}件選択"),
-    ("bulk-tab-count", "一括変更（{count}）"),
     ("filter-count", "{count}件を表示中（このページ全{total}件）"),
     (
         "filter-none",
