@@ -33,7 +33,7 @@
   --published-line: light-dark(rgb(21 128 61 / .3), rgb(76 195 138 / .3));
   --shade: light-dark(rgb(0 0 0 / .05), transparent);
   --shade-float: light-dark(rgb(0 0 0 / .12), rgb(0 0 0 / .5));
-  --accent-glow: light-dark(rgb(0 108 128 / .24), rgb(0 0 0 / .35));
+  --selected: light-dark(rgb(0 108 128 / .1), rgb(58 159 178 / .16));
   --shadow-card: 0 1px 2px var(--shade);
   --backdrop: rgb(0 0 0 / .4);
   --radius: 8px;
@@ -75,7 +75,7 @@ button:active, .button:active, .back:active { transform: scale(.98); }
 select:disabled { cursor: default; opacity: .6; }
 button:disabled, .primary:disabled { cursor: not-allowed; background: var(--raised); color: var(--muted); border-color: var(--line); }
 button:disabled:active { transform: none; }
-.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); min-height: 40px; padding-inline: 20px; font-weight: 600; box-shadow: 0 1px 2px var(--shade), 0 4px 10px var(--accent-glow); }
+.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); min-height: 40px; padding-inline: 20px; font-weight: 600; box-shadow: var(--shadow-card); }
 .primary:hover { background: var(--accent-strong); color: var(--on-accent); border-color: var(--accent-strong); }
 .primary:disabled { box-shadow: none; }
 .small, .back { min-height: 32px; padding: 4px 12px; font-size: 14px; }
@@ -104,11 +104,11 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
   position: sticky; top: 0; z-index: 20;
   display: flex; align-items: center; justify-content: space-between; gap: 24px;
   min-height: 64px; padding: 12px max(var(--page), calc((100vw - 1320px) / 2 + var(--page)));
-  background: var(--card); border-bottom: 2px solid var(--accent);
+  background: var(--card); border-bottom: 1px solid var(--line);
 }
 .brand {
   display: flex; align-items: center; gap: 12px;
-  font: 700 20px/24px var(--sans); letter-spacing: -.01em;
+  font: 600 20px/24px var(--sans); letter-spacing: -.01em;
   color: var(--ink); text-decoration: none;
 }
 .brand:hover { color: var(--ink); }
@@ -123,8 +123,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 }
 .topbar nav > a:not(.button):hover { background: var(--raised); color: var(--ink); }
 .topbar nav > a:not(.button):is([aria-current="page"], [aria-current="location"]) {
-  background: var(--hover); border-color: transparent; color: var(--accent-strong); font-weight: 600;
-  text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 6px;
+  background: var(--raised); border-color: transparent; color: var(--accent-strong);
 }
 main { max-width: 1320px; margin: 0 auto; padding: 32px var(--page) 64px; min-height: calc(100vh - 129px); }
 footer {
@@ -134,7 +133,7 @@ footer {
 [id] { scroll-margin-top: 96px; }
 
 /* 文字 */
-h1 { font-size: 36px; font-weight: 700; line-height: 40px; letter-spacing: -.02em; margin: 0; text-wrap: balance; }
+h1 { font-size: 36px; font-weight: 600; line-height: 40px; letter-spacing: -.02em; margin: 0; text-wrap: balance; }
 h2 { font-size: 18px; font-weight: 600; line-height: 24px; margin: 0 0 16px; }
 h3 { font-size: 14px; font-weight: 600; line-height: 20px; margin: 0 0 8px; }
 p { line-height: 24px; }
@@ -166,11 +165,11 @@ code { font-size: 13px; }
 .filters > label { flex: 1; min-width: 140px; }
 .notice {
   margin: 0 0 24px; padding: 12px 16px;
-  border: 1px solid var(--line); border-left: 3px solid var(--published); border-radius: var(--radius);
+  border: 1px solid var(--published-line); border-radius: var(--radius);
   background: var(--published-bg); color: var(--ink); line-height: 24px; overflow-wrap: anywhere;
 }
-.notice.warning { background: var(--warning-bg); border-color: var(--warning-line); border-left-color: var(--warning); }
-.notice.danger { background: var(--danger-bg); border-color: var(--danger-line); border-left-color: var(--danger); }
+.notice.warning { background: var(--warning-bg); border-color: var(--warning-line); }
+.notice.danger { background: var(--danger-bg); border-color: var(--danger-line); }
 .notice, p { text-wrap: pretty; }
 .notice p { margin: 0; }
 .notice p + p { margin-top: 8px; }
@@ -211,8 +210,9 @@ table { border-collapse: collapse; width: 100%; text-align: left; }
 .client-targets { min-width: 0; margin: 0; padding: 0; border: 0; }
 .client-targets legend { padding: 0; font-weight: 500; }
 /* 有効またはエラーありの同期先だけの状態表。パスは折り返し、横スクロールさせない。 */
-.client-status { border: 1px solid var(--line); background: var(--card); table-layout: auto; }
+.client-status { border: 1px solid var(--line); border-radius: var(--radius); border-collapse: separate; border-spacing: 0; overflow: hidden; background: var(--card); table-layout: auto; }
 .client-status th[scope="row"] { color: var(--ink); background: transparent; font-size: 14px; white-space: nowrap; }
+.client-status tbody tr:last-child th { border-bottom: 0; }
 .client-status td { padding: 12px; overflow-wrap: anywhere; }
 .client-status code { font-size: 13px; }
 .client-status .client-error td { padding-top: 0; }
@@ -223,7 +223,7 @@ th { background: var(--raised); color: var(--ink-2); font-size: 13px; line-heigh
 td { padding: 12px; vertical-align: top; border-bottom: 1px solid var(--line); font-size: 14px; line-height: 20px; }
 tr:last-child td { border-bottom: 0; }
 tbody tr:hover { background: var(--hover); }
-tbody tr:has(.skill-select:checked) { background: var(--raised); }
+tbody tr:has(.skill-select:checked) { background: var(--selected); }
 .check { width: calc(var(--target) + 12px); padding-right: 0; }
 .check-target { display: flex; align-items: center; justify-content: center; min-width: var(--target); min-height: var(--target); cursor: pointer; }
 .skill-cell { width: 40%; min-width: 180px; max-width: 0; }
@@ -267,7 +267,7 @@ code.command { display: inline-block; padding: 2px 8px; border-radius: 6px; back
 .pagination > div { display: flex; gap: 8px; }
 .empty { padding: 56px 24px; text-align: center; border: 1px dashed var(--line-strong); border-radius: var(--radius-lg); background: var(--card); }
 .empty p { color: var(--muted); margin-bottom: 24px; }
-.empty :is(h2, h3) { font-size: 22px; line-height: 28px; font-weight: 700; }
+.empty :is(h2, h3) { font-size: 22px; line-height: 28px; font-weight: 600; }
 .grow { flex: 2 !important; }
 .back { margin-bottom: 16px; }
 
@@ -301,7 +301,7 @@ code.command { display: inline-block; padding: 2px 8px; border-radius: 6px; back
 .markdown:empty { display: none; }
 .markdown > :first-child { margin-top: 0; }
 .markdown > :last-child { margin-bottom: 0; }
-.markdown h1 { font-size: 22px; line-height: 28px; font-weight: 700; margin: 0 0 24px; padding-bottom: 12px; border-bottom: 1px solid var(--line-strong); }
+.markdown h1 { font-size: 22px; line-height: 28px; font-weight: 600; margin: 0 0 24px; padding-bottom: 12px; border-bottom: 1px solid var(--line-strong); }
 .markdown h2 { font-size: 16px; line-height: 24px; font-weight: 500; margin: 32px 0 12px; padding-top: 16px; border-top: 1px solid var(--line); }
 .markdown h3 { font-size: 14px; line-height: 20px; font-weight: 600; margin: 24px 0 8px; }
 .markdown h4, .markdown h5, .markdown h6 { font-size: 14px; line-height: 20px; font-weight: 500; color: var(--ink-2); margin: 16px 0 4px; }
@@ -360,7 +360,7 @@ code.command { display: inline-block; padding: 2px 8px; border-radius: 6px; back
 .folder-nav a, .sidebar-links a { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 4px 8px; border-radius: var(--radius); color: var(--ink); text-decoration: none; font-size: 14px; }
 .folder-nav ul ul a { font-size: 14px; }
 .folder-nav a:hover, .sidebar-links a:hover { background: var(--hover); color: var(--ink); }
-.folder-nav a[aria-current="page"], .sidebar-links a[aria-current="page"] { background: var(--raised); color: var(--accent-strong); font-weight: 700; }
+.folder-nav a[aria-current="page"], .sidebar-links a[aria-current="page"] { background: var(--raised); color: var(--accent-strong); font-weight: 600; }
 .folder-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .folder-nav .count, .sidebar-links .count { margin-left: 0; font-size: 13px; line-height: 18px; color: var(--muted); }
 .folder-nav .badge { padding: 0 4px; }
