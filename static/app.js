@@ -1,4 +1,30 @@
 "use strict";
+// 一覧のスキル名と詳細の見出しを、画面遷移でつなぐ。対応しないブラウザーでは何も起きない。
+// 名前を付けるのは同時に1要素だけなので、view-transition-name は固定の1つで足りる（CSS の [data-vt]）。
+(() => {
+  const skillIdOf = url => {
+    const match = /^\/skills\/([^/]+)$/.exec(new URL(url, location.href).pathname);
+    return match && match[1] !== "new" ? match[1] : null;
+  };
+  // 詳細の見出し、または一覧の該当行のスキル名のどちらか一方だけに名前を付ける。
+  // 名前は遷移の間だけ付ける（常時付けると、静止画の文字の描画が変わるため）。
+  const markRow = id => {
+    const target = document.querySelector("h1.detail-title")
+      ?? (id ? [...document.querySelectorAll("a.skill-name")].find(a => skillIdOf(a.href) === id) : null);
+    target?.setAttribute("data-vt", "");
+  };
+  const clear = () => document.querySelectorAll("[data-vt]").forEach(el => el.removeAttribute("data-vt"));
+  window.addEventListener("pageswap", event => {
+    if (event.viewTransition && event.activation?.entry) markRow(skillIdOf(event.activation.entry.url));
+  });
+  window.addEventListener("pagereveal", event => {
+    const from = window.navigation?.activation?.from;
+    if (!event.viewTransition || !from) return;
+    markRow(skillIdOf(from.url));
+    event.viewTransition.finished.then(clear, clear);
+  });
+  window.addEventListener("pageshow", event => { if (event.persisted) clear(); });
+})();
 (() => {
   const languageSelector = document.querySelector("[data-language-selector]");
   // 旧版のブラウザー設定は、最初のGETで同じ接続先のCookieへ引き継ぐ。
