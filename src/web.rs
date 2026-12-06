@@ -1233,7 +1233,7 @@ async fn set_source_name(
         .await
     {
         Ok(()) => redirect(&folder_url(&alias), "source-renamed"),
-        Err(e) => error(locale, StatusCode::BAD_REQUEST, &format!("{e:#}")),
+        Err(e) => failure(locale, e),
     }
 }
 #[derive(Deserialize)]

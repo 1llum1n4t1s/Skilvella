@@ -271,6 +271,33 @@ async fn draft_page_for_missing_skill_keeps_draft_and_hides_internal_error() {
     assert!(!body.contains("Query returned no rows"));
 }
 
+/// 存在しない取得元の名前変更は、エラー画面（`failure`）で400と専用文言を返す。
+#[tokio::test]
+async fn renaming_missing_source_shows_user_facing_message_with_400() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(".work/test-http")
+        .join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(root.join("skills")).unwrap();
+    let library = Library::open(&root.join("data")).unwrap();
+    library.add_source("local", &root.join("skills")).unwrap();
+    let state = AppState::new(library);
+    let server = common::HttpServer::start(state.clone()).await;
+    let response = common::form_post(&Client::new(), format!("{}/sources/name", server.base))
+        .header(header::ACCEPT_LANGUAGE, "ja")
+        .body(format!("csrf={}&alias=nope&display_name=x", state.csrf))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = response.text().await.unwrap();
+    assert!(body.contains(
+        "この取得元（フォルダー）は見つかりません。外されたか、別の操作で変更された可能性があります。"
+    ));
+    assert!(body.contains("class=\"notice danger\""));
+    assert!(!body.contains("Source not found"));
+    assert!(!body.contains("Query returned no rows"));
+}
+
 /// 存在しないスキルのURLは404で、内部の英語文言ではなく利用者向けの文言と戻るボタンを返す。
 #[tokio::test]
 async fn missing_skill_page_shows_user_facing_message_with_404() {
