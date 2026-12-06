@@ -584,6 +584,15 @@
     });
   });
 
+  // 狭い幅ではフォルダーの枠を畳み、一覧を先に見せる。広い幅では常に開く。
+  // 空の状態や入力済みの値があるときは、狭い幅でも開いたままにする。
+  document.querySelectorAll("[data-sidebar-fold]").forEach(fold => {
+    const narrow = matchMedia("(max-width: 960px)");
+    const sync = () => { fold.open = !narrow.matches || fold.hasAttribute("data-keep-open"); };
+    sync();
+    narrow.addEventListener("change", sync);
+  });
+
   // 「＋ フォルダーを追加」「参照…」: Skilvella本体にOS標準のフォルダー選択ダイアログを開かせる。
   // ブラウザーからは絶対パスを取得できないため、選んだパスはサーバーから受け取る。
   // ダイアログを開けない環境（SSH接続など）では、パスの直接入力欄を開いて案内する。

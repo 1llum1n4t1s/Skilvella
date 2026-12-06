@@ -4,6 +4,9 @@
 {% block content %}
 <div class="library-layout">
 <aside class="sidebar">
+<details class="disclosure sidebar-fold" data-sidebar-fold open{% if sources.is_empty() || !add_path.is_empty() %} data-keep-open{% endif %}>
+  <summary>{{ locale.text("フォルダー") }}</summary>
+  <div class="sidebar-body">
   <nav class="folder-nav" aria-labelledby="folder-nav-heading">
     <h2 id="folder-nav-heading" class="sidebar-title">{{ locale.text("フォルダー") }}</h2>
     <ul>
@@ -33,6 +36,8 @@
     <a href="/?status=missing" {% if query.status == "missing" && folder.is_none() %}aria-current="page"{% endif %}>{{ locale.text("存在しないスキルの登録を整理") }}</a>
     <p class="note">{{ locale.text("MCP接続先") }} <code data-mcp-address>{{ locale.text("/mcp（この画面と同じ接続先）") }}</code></p>
   </div>
+  </div>
+</details>
 </aside>
 <div class="library-main">
 <div class="heading"><div>

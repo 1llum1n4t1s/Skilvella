@@ -328,7 +328,10 @@ code.command { display: inline-block; padding: 2px 8px; border-radius: 6px; back
 /* ライブラリ: 左にフォルダーのツリー、右にスキル一覧を並べる1画面構成。 */
 .library-layout { display: grid; grid-template-columns: minmax(240px, 280px) minmax(0, 1fr); gap: 24px; align-items: start; }
 .library-main { min-width: 0; }
-.sidebar { position: sticky; top: 80px; max-height: calc(100vh - 96px); overflow-y: auto; overflow-x: hidden; display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--card); box-shadow: var(--shadow-card); }
+.sidebar { position: sticky; top: 80px; max-height: calc(100vh - 96px); overflow-y: auto; overflow-x: hidden; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--card); box-shadow: var(--shadow-card); }
+.sidebar-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; }
+/* 広い幅では常に開いた枠として見せ、開閉の入口は狭い幅（下のメディアクエリ）だけに出す。 */
+.disclosure.sidebar-fold > summary { display: none; }
 .sidebar-title { margin: 0 0 8px; font-size: 12px; line-height: 16px; font-weight: 500; color: var(--muted); }
 .folder-nav { min-width: 0; }
 .folder-nav ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
@@ -343,7 +346,7 @@ code.command { display: inline-block; padding: 2px 8px; border-radius: 6px; back
 .add-folder { gap: 8px; }
 .add-folder > button { width: 100%; }
 .add-folder p:empty { display: none; }
-.sidebar > .note { margin: 0; }
+.sidebar-body > .note { margin: 0; }
 .sidebar-links { display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 12px; }
 .sidebar-links .note { margin: 8px 0 0; overflow-wrap: anywhere; }
 .sidebar-links > a { border: 1px solid var(--line-strong); background: var(--card); font-weight: 500; font-size: 13px; }
@@ -380,7 +383,10 @@ details[open] > summary::before { transform: rotate(45deg) !important; }
 
 @media (max-width: 960px) {
   .library-layout { grid-template-columns: 1fr; }
-  .sidebar { position: static; max-height: none; }
+  .sidebar { position: static; max-height: none; overflow: visible; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
+  .disclosure.sidebar-fold > summary { display: inline-flex; }
+  .sidebar-fold[open] > .sidebar-body { padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--card); box-shadow: var(--shadow-card); }
+  .sidebar-fold .sidebar-title { display: none; }
 }
 @media (max-width: 900px) {
   .brand span { display: none; }
