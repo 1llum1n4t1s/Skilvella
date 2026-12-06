@@ -1101,6 +1101,10 @@ async fn library_tabs_switch_between_search_and_bulk_forms() {
     let search_form = body.find("class=\"search-panel\"").unwrap();
     let bulk_form = body.find("id=\"bulk-form\"").unwrap();
     assert!(search_panel < search_form && search_form < bulk_panel && bulk_panel < bulk_form);
+    // 即時絞り込みは入力欄の属性と状態欄で有効になる。JavaScriptが無くても従来の検索フォームのまま送信できる。
+    assert!(body.contains("data-filter-input>"));
+    assert!(body.contains("data-filter-status role=\"status\" aria-live=\"polite\" hidden>"));
+    assert!(body.contains("method=\"get\" action=\"/\" class=\"search-panel\""));
 
     // 該当するスキルがないときは一括変更がないため、タブも出さない。
     let empty = get("/?q=no-such-skill-keyword").await;

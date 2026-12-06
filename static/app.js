@@ -258,7 +258,7 @@
       }
     }
     if (form.id === "bulk-form") {
-      const selected = [...document.querySelectorAll(".skill-select:checked")].map(input => input.value);
+      const selected = [...document.querySelectorAll(".skill-select:checked")].filter(input => !input.closest("tr")?.hidden).map(input => input.value);
       if (!selected.length) { event.preventDefault(); return; }
       document.getElementById("selected-ids").value = selected.join(",");
     }
@@ -284,6 +284,7 @@
   });
   const checks = [...document.querySelectorAll(".skill-select")];
   const selectAll = document.getElementById("select-all");
+  const isShown = input => !input.closest("tr")?.hidden;
   let policyPending = false;
   let policyUncertain = false;
   // 検索と一括変更はタブで切り替える。JavaScriptが無効なときは両方を表示する。
@@ -320,16 +321,70 @@
     });
   }
   function selectionChanged() {
-    const count = checks.filter(input => input.checked).length;
+    // 絞り込みで隠れた行は、選択・一括変更の対象にしない。
+    const visibleChecks = checks.filter(isShown);
+    const count = visibleChecks.filter(input => input.checked).length;
     if (bulkTab) bulkTab.textContent = count > 0 ? t("bulk-tab-count", { count }) : bulkTabLabel;
     const label = document.getElementById("selection-count");
     if (label) label.textContent = t("selected", { count });
     const submit = document.getElementById("bulk-submit");
     if (submit) submit.disabled = count === 0 || policyPending || policyUncertain;
-    if (selectAll) { selectAll.checked = count > 0 && count === checks.length; selectAll.indeterminate = count > 0 && count < checks.length; }
+    if (selectAll) { selectAll.checked = count > 0 && count === visibleChecks.length; selectAll.indeterminate = count > 0 && count < visibleChecks.length; }
   }
   checks.forEach(input => input.addEventListener("change", selectionChanged));
-  selectAll?.addEventListener("change", () => { checks.forEach(input => { input.checked = selectAll.checked; }); selectionChanged(); });
+  selectAll?.addEventListener("change", () => { checks.filter(isShown).forEach(input => { input.checked = selectAll.checked; }); selectionChanged(); });
+  // 一覧の即時絞り込み: 表示中のページの行だけを、名前と説明で絞る。送信・ページ送りは従来どおりサーバー検索。
+  // サーバー側と同じく、空白区切りの全語を小文字化して部分一致で照合する（全角・半角は同一視しない）。
+  const filterInput = document.querySelector("[data-filter-input]");
+  const filterStatus = document.querySelector("[data-filter-status]");
+  const filterRows = [...document.querySelectorAll(".table-wrap tbody tr")];
+  if (filterInput && filterStatus && filterRows.length) {
+    const haystacks = filterRows.map(row => `${row.querySelector(".skill-name")?.textContent ?? ""} ${row.querySelector(".description")?.textContent ?? ""}`.toLowerCase());
+    const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+    const keyOf = value => value.split(/\s+/).filter(Boolean).map(word => word.toLowerCase()).join(" ");
+    const baseKey = keyOf(filterInput.defaultValue);
+    filterStatus.hidden = false;
+    let applied = baseKey;
+    let composing = false;
+    let frame = 0;
+    let token = 0;
+    const update = (key) => {
+      const words = key && key !== baseKey ? key.split(" ") : [];
+      let shown = 0;
+      filterRows.forEach((row, index) => {
+        const match = words.every(word => haystacks[index].includes(word));
+        row.hidden = !match;
+        if (match) shown += 1;
+      });
+      // 状態欄は常に場所を確保し、文言の出入りで下の要素が動かないようにする（遷移中の文字の二重写りを防ぐ）。
+      filterStatus.textContent = !words.length ? "" : shown ? t("filter-count", { total: filterRows.length, count: shown }) : t("filter-none");
+      selectionChanged();
+    };
+    function apply(animate) {
+      frame = 0;
+      const key = keyOf(filterInput.value);
+      if (key === applied) return;
+      applied = key;
+      const canAnimate = animate && typeof document.startViewTransition === "function"
+        && CSS.supports("view-transition-name", "match-element") && !reduceMotion.matches;
+      if (!canAnimate) { update(key); return; }
+      // 行ごとの名前は CSS の match-element が自動で付ける。遷移の間だけ属性で有効にする（インライン style は使わない）。
+      const mine = ++token;
+      document.documentElement.dataset.filtering = "";
+      const transition = document.startViewTransition(() => update(key));
+      const done = () => { if (mine === token) delete document.documentElement.dataset.filtering; };
+      transition.finished.then(done, done);
+    }
+    const schedule = () => {
+      if (composing || frame) return;
+      frame = requestAnimationFrame(() => apply(true));
+    };
+    filterInput.addEventListener("input", schedule);
+    filterInput.addEventListener("compositionstart", () => { composing = true; });
+    filterInput.addEventListener("compositionend", () => { composing = false; schedule(); });
+    // ブラウザーが復元した入力値が、描画済みの行と食い違う場合に合わせる。
+    apply(false);
+  }
   const policyForms = [...document.querySelectorAll(".codex-policy-form")];
   let policyNavigation = null;
   document.addEventListener("click", event => {

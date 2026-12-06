@@ -165,6 +165,8 @@
   "キャンセル": "Cancelar",
   "続行する": "Continuar",
   "{count}件選択": "{count} seleccionadas",
+  "{count}件を表示中（このページ全{total}件）": "Mostrando {count} de {total} en esta página",
+  "このページに該当がありません。Enterで本文・他のページを含めて検索します。": "Sin coincidencias en esta página. Pulse Intro para buscar en el texto completo y en otras páginas.",
   "例: my-new-skill": "p. ej. my-new-skill",
   "例: D:\\Skills または /Users/you/Skills": "p. ej. D:\\Skills o /Users/you/Skills",
   "SKILL.md を含むフォルダーを登録すると、ここで検索・編集できます。": "Añade una carpeta con archivos SKILL.md para buscarlos y editarlos aquí.",

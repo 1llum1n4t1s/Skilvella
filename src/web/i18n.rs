@@ -69,6 +69,11 @@ const CLIENT_KEYS: &[(&str, &str)] = &[
     ("eligible", "対象:"),
     ("selected", "{count}件選択"),
     ("bulk-tab-count", "一括変更（{count}）"),
+    ("filter-count", "{count}件を表示中（このページ全{total}件）"),
+    (
+        "filter-none",
+        "このページに該当がありません。Enterで本文・他のページを含めて検索します。",
+    ),
     (
         "repositories-selected",
         "{groups}取得元選択 · 対象{count}件",

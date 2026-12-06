@@ -165,6 +165,8 @@
   "キャンセル": "取消",
   "続行する": "繼續",
   "{count}件選択": "已選取 {count} 項",
+  "{count}件を表示中（このページ全{total}件）": "顯示 {count} 項（本頁共 {total} 項）",
+  "このページに該当がありません。Enterで本文・他のページを含めて検索します。": "本頁沒有符合項目。按 Enter 可搜尋內文和其他頁面。",
   "例: my-new-skill": "例如：my-new-skill",
   "例: D:\\Skills または /Users/you/Skills": "例如：D:\\Skills 或 /Users/you/Skills",
   "SKILL.md を含むフォルダーを登録すると、ここで検索・編集できます。": "新增包含 SKILL.md 的資料夾，即可在此搜尋和編輯。",

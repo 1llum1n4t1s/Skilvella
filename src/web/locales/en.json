@@ -165,6 +165,8 @@
   "キャンセル": "Cancel",
   "続行する": "Continue",
   "{count}件選択": "{count} selected",
+  "{count}件を表示中（このページ全{total}件）": "Showing {count} of {total} on this page",
+  "このページに該当がありません。Enterで本文・他のページを含めて検索します。": "No match on this page. Press Enter to search the full text and other pages.",
   "例: my-new-skill": "e.g. my-new-skill",
   "例: D:\\Skills または /Users/you/Skills": "e.g. D:\\Skills or /Users/you/Skills",
   "SKILL.md を含むフォルダーを登録すると、ここで検索・編集できます。": "Add a folder containing SKILL.md files to search and edit them here.",
