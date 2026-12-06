@@ -658,12 +658,34 @@ mod codex_index {
             self.ensure_no_pending_migration()?;
             self.sync_codex_locked(&self.connection()?)
         }
+        /// 利用者の手動操作（設定画面のボタン）だけが呼ぶ、強制一括上書き。
+        /// 全クライアントを1回同期し、リンク方式のクライアントの探索先で入口名と衝突する
+        /// 既存のフォルダー・ファイル・別の場所へのリンクを削除してリンクに置き換える。
+        /// 置換できた入口の数を返す。置換できなかった名前は各クライアントの `last_error` に残る
+        /// （`set_clients_enabled` と同じく、同期の失敗では操作自体を失敗にしない）。
+        pub fn force_overwrite_entries(&self) -> Result<usize> {
+            let _guard = self.write_guard()?;
+            self.ensure_no_pending_migration()?;
+            let c = self.connection()?;
+            let mut replaced = 0;
+            let _ = self.sync_codex_locked_with(&c, true, &mut replaced);
+            Ok(replaced)
+        }
         /// 全クライアントを順に同期する。1件の失敗で他のクライアントを止めず、最初の失敗を返す。
         fn sync_codex_locked(&self, c: &Connection) -> Result<()> {
+            self.sync_codex_locked_with(c, false, &mut 0)
+        }
+        fn sync_codex_locked_with(
+            &self,
+            c: &Connection,
+            force: bool,
+            replaced: &mut usize,
+        ) -> Result<()> {
             let mut first_error = None;
             let mut cache = EntryCache::new();
             for client in SkillClient::ALL {
-                if let Err(error) = self.sync_client_locked(c, client, &mut cache) {
+                if let Err(error) = self.sync_client_locked(c, client, &mut cache, force, replaced)
+                {
                     first_error.get_or_insert(error);
                 }
             }
@@ -674,6 +696,8 @@ mod codex_index {
             c: &Connection,
             client: SkillClient,
             cache: &mut EntryCache,
+            force: bool,
+            replaced: &mut usize,
         ) -> Result<()> {
             // 保存済みの生文字列を1回だけ読み、ここで解析する（JSON不正は従来どおりErr）。
             // 最後に同じ文字列なら書き込まず、変化のない同期でDBを更新しない。
@@ -686,7 +710,9 @@ mod codex_index {
             let exported = self.export_codex(c, client, settings.enabled, cache);
             // リンク方式のクライアントは、生成物の公開結果（成功・復旧後のどちらでも）に
             // 合わせてリンクを揃える。生成に失敗した場合も、現在の所有記録との整合を保つ。
-            let linked = self.sync_client_links(c, client);
+            // 強制削除は、有効で生成に成功したクライアントだけに限る。
+            let force = force && settings.enabled && exported.is_ok();
+            let linked = self.sync_client_links(c, client, force, replaced);
             match (&exported, &linked) {
                 (Ok(count), Ok(())) => {
                     settings.exported = *count;
@@ -1343,7 +1369,16 @@ mod codex_index {
         ///   リンクだけを外す。利用者のフォルダー・別の場所へのリンクは上書きせず、エラーとして表示する。
         /// - Claude Codeだけは、旧版で手動移行した、Codex入口（`~/.agents/skills/skilvella/<name>`）への
         ///   同名リンクをSkilvellaの生成物しか指さないものとして引き継いで張り替える。
-        fn sync_client_links(&self, c: &Connection, client: SkillClient) -> Result<()> {
+        ///
+        /// `force` のときだけ、今回の入口名（`desired`）と衝突した同名の項目を削除してリンクに置き換える
+        /// （`force_overwrite_entries` 専用。置換数は `replaced` へ足す）。
+        fn sync_client_links(
+            &self,
+            c: &Connection,
+            client: SkillClient,
+            force: bool,
+            replaced: &mut usize,
+        ) -> Result<()> {
             let Some(link_suffix) = link_suffix(client) else {
                 return Ok(());
             };
@@ -1466,6 +1501,9 @@ mod codex_index {
                     None
                 };
                 let pending: Vec<String> = desired.difference(&kept).cloned().collect();
+                // リンク置き場が管理フォルダーと重なるときは、強制削除せず通常の衝突扱いにする。
+                let force = force && ensure_outside_sources(c, dir).is_ok();
+                let forced = std::cell::Cell::new(0usize);
                 for name in &pending {
                     let path = dir.join(name);
                     let expected = store.join(name);
@@ -1490,6 +1528,13 @@ mod codex_index {
                                 create_link(&expected, &path)?;
                                 Ok(true)
                             }
+                            // 強制上書き: 衝突した同名の項目だけを消してリンクにする。
+                            _ if force => {
+                                remove_conflicting_entry(dir, name)?;
+                                create_link(&expected, &path)?;
+                                forced.set(forced.get() + 1);
+                                Ok(true)
+                            }
                             _ => Ok(false),
                         }
                     })();
@@ -1501,6 +1546,7 @@ mod codex_index {
                         Err(error) => failures.push(format!("{}: {error:#}", path.display())),
                     }
                 }
+                *replaced += forced.get();
             }
             // 3) 衝突・失敗の有無にかかわらず、作成済みのリンクを所有記録へ残す。
             let next = LinkRecord {
@@ -1945,6 +1991,29 @@ mod codex_index {
                 .with_context(|| format!("Cannot create junction {}", link.display()))?;
         }
         Ok(())
+    }
+
+    /// 強制上書きで、探索先 `dir` 直下の同名の項目 `name` を削除する。
+    /// リンク（ジャンクション・シンボリックリンク）はリンクだけを外し、中身には触れない。
+    /// リンクでない実フォルダーだけを再帰削除し、通常ファイルはファイルとして削除する。
+    /// 削除の直前に種別を調べ直す。`name` は1階層の安全な名前に限る。
+    fn remove_conflicting_entry(dir: &Path, name: &str) -> Result<()> {
+        ensure!(valid_link_name(name), "Invalid link name");
+        let path = dir.join(name);
+        ensure!(
+            path.parent() == Some(dir),
+            "Entry is outside the link directory"
+        );
+        let file_type = fs::symlink_metadata(&path)?.file_type();
+        if file_type.is_symlink() {
+            remove_link(&path)
+        } else if file_type.is_dir() {
+            fs::remove_dir_all(&path)?;
+            Ok(())
+        } else {
+            fs::remove_file(&path)?;
+            Ok(())
+        }
     }
 
     /// リンク自体だけを外す。リンク先の生成物には触れない。

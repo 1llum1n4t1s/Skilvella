@@ -318,5 +318,8 @@
   "この場所は「{name}」として管理中です。移動先に使うには、先に「{name}」を管理から外してください。": "This location is already managed as \"{name}\". To use it as the new location, first stop managing \"{name}\".",
   "フォルダーを読み取れません": "Folder cannot be read",
   "フォルダーを移動しただけの場合は、公開状態・呼び出し方式・履歴を引き継げる「フォルダーの場所を変更」を使ってください。ここで切り替えると、別のフォルダーとして扱います。": "If you only moved the folder, use \"Change folder location\" to keep its publication state, invocation modes, and history. Switching here treats it as a different folder.",
-  "フォルダー自体を読み取れない場合は、そのフォルダーの画面で場所を変更するか、管理から外してください:": "If the folder itself cannot be read, change its location or stop managing it on the folder's page:"
+  "フォルダー自体を読み取れない場合は、そのフォルダーの画面で場所を変更するか、管理から外してください:": "If the folder itself cannot be read, change its location or stop managing it on the folder's page:",
+  "全スキルを強制上書き": "Force overwrite all skills",
+  "有効なリンク方式のクライアント（Claude Code・GitHub Copilot・Devin）の探索先で、入口と同名の既存のフォルダー・ファイル・別の場所へのリンクを削除し、入口のリンクに置き換えます。削除したものは戻せません。Codex・Grok・Cursor の入口は対象外です。": "In the discovery locations of enabled link-mode clients (Claude Code, GitHub Copilot, Devin), existing folders, files, and links to other locations that share a name with an entry are deleted and replaced with the entry's link. Deleted items cannot be restored. Codex, Grok, and Cursor entries are not affected.",
+  "同名の既存のフォルダー・ファイル・リンクを削除して、全スキルの入口を強制的に上書きします。元に戻せません。実行しますか？": "This deletes existing folders, files and links with the same name and forcibly overwrites the entries of all skills. This cannot be undone. Do you want to continue?"
 }

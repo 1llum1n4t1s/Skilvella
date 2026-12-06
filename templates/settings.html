@@ -40,6 +40,9 @@
 {% for client in clients %}{% if client.status %}<tr id="sync-{{ client.key }}"><th scope="row">{{ client.label }}</th><td data-label="{{ locale.text("生成先") }}"><code>{{ client.path }}</code></td><td data-label="{{ locale.text("リンク先") }}">{% if client.link_path.is_empty() %}<span class="muted">—</span>{% else %}<code>{{ client.link_path }}</code>{% endif %}</td><td data-label="{{ locale.text("件数") }}">{{ client.settings.exported }}</td></tr>
 {% if !client.settings.last_error.is_empty() %}<tr class="client-error"><td colspan="4"><div class="notice warning" role="status"><p>{{ locale.text("同期が停止しています。保存した設定はこの同期先へまだ反映されていません。以前の候補や自動選択が残っている可能性があります。") }}</p><p>{{ client.label }} · {{ locale.text("同期エラー:") }} {{ client.settings.last_error }}</p>{% include "sync_unavailable.html" %}</div></td></tr>
 {% endif %}{% endif %}{% endfor %}</tbody></table>{% endif %}
+{% if has_link_clients %}<form method="post" action="/settings/entries/overwrite" class="stack" data-confirm="{{ locale.text("同名の既存のフォルダー・ファイル・リンクを削除して、全スキルの入口を強制的に上書きします。元に戻せません。実行しますか？") }}"><input type="hidden" name="csrf" value="{{ csrf }}">
+<p class="note">{{ locale.text("有効なリンク方式のクライアント（Claude Code・GitHub Copilot・Devin）の探索先で、入口と同名の既存のフォルダー・ファイル・別の場所へのリンクを削除し、入口のリンクに置き換えます。削除したものは戻せません。Codex・Grok・Cursor の入口は対象外です。") }}</p>
+<div><button class="destructive" type="submit">{{ locale.text("全スキルを強制上書き") }}</button></div></form>{% endif %}
 <p class="note">{{ locale.text("MCP公開とは別の設定です。正常な同期後に非公開スキルの入口を外します。MCPは非公開の本文を返しません。本文の原本は複製しません。") }}</p>
 </section>
 <section class="panel stack" id="updates" data-updates data-csrf="{{ csrf }}" data-version="{{ version }}"><h2>{{ locale.text("アプリの更新") }}</h2>

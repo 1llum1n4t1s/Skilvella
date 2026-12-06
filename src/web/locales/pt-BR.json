@@ -318,5 +318,8 @@
   "この場所は「{name}」として管理中です。移動先に使うには、先に「{name}」を管理から外してください。": "Este local já é gerenciado como \"{name}\". Para usá-lo como novo local, primeiro pare de gerenciar \"{name}\".",
   "フォルダーを読み取れません": "Não é possível ler a pasta",
   "フォルダーを移動しただけの場合は、公開状態・呼び出し方式・履歴を引き継げる「フォルダーの場所を変更」を使ってください。ここで切り替えると、別のフォルダーとして扱います。": "Se você apenas moveu a pasta, use \"Alterar o local da pasta\" para manter o estado de publicação, o modo de invocação e o histórico. Alterar aqui a trata como outra pasta.",
-  "フォルダー自体を読み取れない場合は、そのフォルダーの画面で場所を変更するか、管理から外してください:": "Se a própria pasta não puder ser lida, altere o local dela ou pare de gerenciá-la na página da pasta:"
+  "フォルダー自体を読み取れない場合は、そのフォルダーの画面で場所を変更するか、管理から外してください:": "Se a própria pasta não puder ser lida, altere o local dela ou pare de gerenciá-la na página da pasta:",
+  "全スキルを強制上書き": "Sobrescrever todas as skills à força",
+  "有効なリンク方式のクライアント（Claude Code・GitHub Copilot・Devin）の探索先で、入口と同名の既存のフォルダー・ファイル・別の場所へのリンクを削除し、入口のリンクに置き換えます。削除したものは戻せません。Codex・Grok・Cursor の入口は対象外です。": "Nos locais de busca dos clientes com o método de link ativado (Claude Code, GitHub Copilot, Devin), pastas, arquivos e links para outros locais já existentes com o mesmo nome de um ponto de entrada são excluídos e substituídos pelo link do ponto de entrada. O que for excluído não pode ser restaurado. Os pontos do Codex, Grok e Cursor não são afetados.",
+  "同名の既存のフォルダー・ファイル・リンクを削除して、全スキルの入口を強制的に上書きします。元に戻せません。実行しますか？": "As pastas, os arquivos e os links existentes com o mesmo nome serão excluídos e os pontos de entrada de todas as skills serão sobrescritos à força. Não é possível desfazer. Deseja executar?"
 }

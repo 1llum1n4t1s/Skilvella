@@ -112,6 +112,8 @@ Claude Codeは `~/.claude/skills` の直下1階層しか探索しないため、
 
 Claude Codeの入口だけは、原本の `SKILL.md` のfrontmatterの一部のキーも引き継ぎます。そのため、`context: fork`（と `agent: Explore` などの `agent`）を持つスキルを入口経由で呼んでも、サブエージェントとしてfork実行できます。引き継ぐのは `context`（`fork` のみ）、`agent` と `background`（`context: fork` のときだけ）、`model`、`effort`（`low`・`medium`・`high`・`xhigh`・`max`）、`argument-hint`、`paths` です。値は型を検査し、不正なキーだけを捨てます。権限やセッション全体を変えるキー（`allowed-tools`・`disallowed-tools`・`hooks`）のほか、`shell`・`when_to_use`・`license` なども引き継ぎません。`disable-model-invocation` と `user-invocable` はSkilvellaの「呼び出し方式」の設定に従います。他のクライアントの入口は変わりません。呼び出しに引数があれば、入口は読み込んだスキルへの入力として使うようエージェントに伝えます。`context: fork` を持つスキルの入口に限り、MCPで本文を読ませる案内の代わりに原本の `SKILL.md` の本文をそのまま埋め込み、`arguments` も引き継ぎます。本文に `!` による動的コマンドや `CLAUDE_SKILL_DIR` が含まれる場合、入口全体が2 MiBを超える場合、本文が空の場合は埋め込まず、従来の案内になります。`~/.claude/skills` はCursor・Grokも読むため、埋め込んだ本文はそれらにも見えます。
 
+唯一の例外は、設定画面の「全スキルを強制上書き」ボタンです。利用者が手動で押したときだけ、有効なリンク方式のクライアント（Claude Code・GitHub Copilot・Devin）の探索先にある入口と同名のフォルダー・ファイル・別の場所へのリンクを削除し、入口のリンクに置き換えます。削除したものは戻せません。Codex・Grok・Cursorの入口は対象外です。
+
 GitHub Copilot（Copilot CLIは `~/.copilot/skills/<name>/SKILL.md` だけを探索）とDevinも同じリンク方式・同じ規則です。同名の既存エントリは上書きせず、Skilvellaが作成したリンクだけを外し、リンク置き場が管理フォルダーと重なる場合は同期しません。手作業で張ったCodex入口へのリンクを引き継ぐのはClaude Codeだけです。Copilot CLIで `disable-model-invocation` が効くかと、Devinの探索の深さは未確認です。公式文書にはCopilot CLIがスキルの `user-invocable: false` を適用するかの記載がない（VS Codeは公式に対応）ため、「自動選択のみ」でもCLIでは `/name` が残る場合があります。
 
 Cursorは `~/.agents/skills` と `~/.claude/skills`、GitHub Copilotは `~/.agents/skills`、Devinは `~/.agents/skills` と `~/.copilot/skills` も読むため、複数のクライアントを有効にすると同じ入口が重複して表示されることがあります。

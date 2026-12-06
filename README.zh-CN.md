@@ -112,6 +112,8 @@ Claude Code 只搜索 `~/.claude/skills` 正下方的一层，因此入口被放
 
 只有 Claude Code 的入口还会沿用原始 `SKILL.md` 的部分 frontmatter 键，因此设置了 `context: fork`（以及 `agent`，如 `agent: Explore`）的技能通过入口调用时，同样可以作为子代理 fork 运行。沿用的键为 `context`（仅 `fork`）、`agent` 和 `background`（仅在 `context: fork` 时）、`model`、`effort`（`low`、`medium`、`high`、`xhigh`、`max`）、`argument-hint` 和 `paths`。值会进行类型检查，只丢弃无效的键。会改变权限或整个会话的键（`allowed-tools`、`disallowed-tools`、`hooks`）不会沿用，`shell`、`when_to_use`、`license` 等也不会沿用；`disable-model-invocation` 和 `user-invocable` 遵循 Skilvella 中“调用方式”的设置。其他客户端的入口保持不变。如果调用带有参数，入口会告知代理把参数用作已加载技能的输入。仅对设置了 `context: fork` 的技能，入口会直接嵌入原始 `SKILL.md` 的正文，以取代通过 MCP 读取正文的提示，并同时沿用 `arguments`。如果正文包含以 `!` 开头的动态命令或 `CLAUDE_SKILL_DIR`、整个入口超过 2 MiB，或正文为空，则不会嵌入，仍使用原有的提示。由于 `~/.claude/skills` 也会被 Cursor 和 Grok 读取，嵌入的正文对它们同样可见。
 
+唯一的例外是设置页中的“强制覆盖所有技能”按钮，只有你手动点击时才会生效：对已启用的链接方式客户端（Claude Code、GitHub Copilot、Devin），它会删除其技能文件夹中同名的文件夹、文件和链接，并替换为入口链接。删除的内容无法恢复；Codex、Grok 和 Cursor 的入口不受影响。
+
 GitHub Copilot（Copilot CLI 只查找 `~/.copilot/skills/<name>/SKILL.md`）和 Devin 也使用相同的链接方式和规则：不覆盖同名的现有条目，只移除 Skilvella 创建的链接，链接文件夹与被管理的文件夹重叠时不同步。只有 Claude Code 会接管手动创建的指向 Codex 入口的链接。Copilot CLI 是否遵循 `disable-model-invocation`，以及 Devin 的搜索深度，尚未确认。官方文档没有说明 Copilot CLI 是否应用技能的 `user-invocable: false`（VS Code 官方支持），因此在“仅自动选择”下，CLI 中可能仍保留 `/name`。
 
 Cursor 还会读取 `~/.agents/skills` 和 `~/.claude/skills`，GitHub Copilot 会读取 `~/.agents/skills`，Devin 会读取 `~/.agents/skills` 和 `~/.copilot/skills`，因此启用多个客户端时，同一入口可能重复显示。

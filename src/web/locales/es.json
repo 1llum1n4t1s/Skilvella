@@ -318,5 +318,8 @@
   "この場所は「{name}」として管理中です。移動先に使うには、先に「{name}」を管理から外してください。": "Esta ubicación ya se gestiona como \"{name}\". Para usarla como nueva ubicación, primero deja de gestionar \"{name}\".",
   "フォルダーを読み取れません": "No se puede leer la carpeta",
   "フォルダーを移動しただけの場合は、公開状態・呼び出し方式・履歴を引き継げる「フォルダーの場所を変更」を使ってください。ここで切り替えると、別のフォルダーとして扱います。": "Si solo moviste la carpeta, usa \"Cambiar la ubicación de la carpeta\" para conservar el estado de publicación, el modo de invocación y el historial. Si cambias aquí, se trata como otra carpeta.",
-  "フォルダー自体を読み取れない場合は、そのフォルダーの画面で場所を変更するか、管理から外してください:": "Si no se puede leer la propia carpeta, cambia su ubicación o deja de gestionarla en la página de la carpeta:"
+  "フォルダー自体を読み取れない場合は、そのフォルダーの画面で場所を変更するか、管理から外してください:": "Si no se puede leer la propia carpeta, cambia su ubicación o deja de gestionarla en la página de la carpeta:",
+  "全スキルを強制上書き": "Sobrescribir todas las skills a la fuerza",
+  "有効なリンク方式のクライアント（Claude Code・GitHub Copilot・Devin）の探索先で、入口と同名の既存のフォルダー・ファイル・別の場所へのリンクを削除し、入口のリンクに置き換えます。削除したものは戻せません。Codex・Grok・Cursor の入口は対象外です。": "En las rutas de búsqueda de los clientes con el método de enlace activado (Claude Code, GitHub Copilot, Devin), se eliminan las carpetas, los archivos y los enlaces a otras ubicaciones existentes con el mismo nombre que un punto de entrada y se sustituyen por el enlace del punto de entrada. Lo eliminado no se puede recuperar. Los puntos de Codex, Grok y Cursor quedan excluidos.",
+  "同名の既存のフォルダー・ファイル・リンクを削除して、全スキルの入口を強制的に上書きします。元に戻せません。実行しますか？": "Se eliminarán las carpetas, los archivos y los enlaces existentes con el mismo nombre y se sobrescribirán a la fuerza los puntos de entrada de todas las skills. No se puede deshacer. ¿Quieres ejecutarlo?"
 }

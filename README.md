@@ -44,7 +44,7 @@ Under "Settings" → "Invocation entry sync", choose Codex, Claude Code, Grok, C
 
 Sub-commands found in the command table (`## Commands`) of a skill's original `SKILL.md` can be called as one command joined to the skill name, such as `/impeccable-polish`. These shortcuts are created only when the parent's invocation mode includes command suggestions, and they are never selected automatically. A hand-made pinned folder of the same name is replaced if it meets the conditions.
 
-Entries live under each client's folder (such as `~/.claude/skilvella/skills`), linked into `skills` where needed. Same-name skills are never overwritten; conflicts show as sync errors. The Claude Code entry carries safe frontmatter (`context: fork`, `agent`, `model`, `effort`, …), and a `context: fork` skill embeds its body unless it uses `!` commands or `CLAUDE_SKILL_DIR`. Disabling sync removes only Skilvella's entries.
+Entries live under each client's folder (such as `~/.claude/skilvella/skills`), linked into `skills` where needed. Same-name skills are never overwritten; conflicts show as sync errors. The only exception is the "Force overwrite all skills" button in Settings, which you press by hand: for the enabled link-based clients (Claude Code, GitHub Copilot, Devin) it deletes the same-name folders, files and links in their skills folder and replaces them with entry links. Deleted items cannot be restored; Codex, Grok and Cursor entries are not affected. The Claude Code entry carries safe frontmatter (`context: fork`, `agent`, `model`, `effort`, …), and a `context: fork` skill embeds its body unless it uses `!` commands or `CLAUDE_SKILL_DIR`. Disabling sync removes only Skilvella's entries.
 
 <a id="display-settings"></a>
 

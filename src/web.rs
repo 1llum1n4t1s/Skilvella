@@ -85,6 +85,7 @@ pub fn router() -> Router<AppState> {
         .route("/settings", get(settings))
         .route("/settings/language", post(set_language))
         .route("/settings/codex", post(set_codex_enabled))
+        .route("/settings/entries/overwrite", post(overwrite_entries))
         .route(
             "/settings/policy-operations/{id}",
             get(policy_operation_status).post(policy_operation),
@@ -131,6 +132,8 @@ struct SettingsPage {
     hidden_count: String,
     /// 状態の表に1行以上あるか（有効またはエラーありのクライアントがあるか）。
     has_status: bool,
+    /// 強制上書きのボタンを出すか（リンク方式で有効なクライアントがあるか）。
+    has_link_clients: bool,
     /// 読み取れないフォルダー。同期の停止の警告から、対処できるフォルダー画面へ案内する。
     unavailable_folders: Vec<UnavailableFolder>,
 }
@@ -215,6 +218,9 @@ async fn settings(Extension(locale): Extension<Locale>, State(state): State<AppS
                 auto_update,
                 hidden_count: clients.iter().filter(|c| !c.shown).count().to_string(),
                 has_status: clients.iter().any(|c| c.status),
+                has_link_clients: clients
+                    .iter()
+                    .any(|c| c.settings.enabled && !c.settings.link_path.is_empty()),
                 clients,
             },
         ),
@@ -312,6 +318,27 @@ async fn set_codex_enabled(
         .run_mut(move |lib| lib.set_clients_enabled(&changes))
         .await
     {
+        Ok(_) => Redirect::to("/settings#codex").into_response(),
+        Err(e) => failure(locale, e),
+    }
+}
+#[derive(Deserialize)]
+struct OverwriteEntriesForm {
+    csrf: String,
+}
+/// 全スキルの入口を強制上書きする（設定画面のボタンからの手動操作だけ）。
+async fn overwrite_entries(
+    Extension(locale): Extension<Locale>,
+    State(state): State<AppState>,
+    Form(form): Form<OverwriteEntriesForm>,
+) -> Response {
+    if let Some(response) = csrf_error(locale, &state, &form.csrf) {
+        return response;
+    }
+    // `run_mut` は後で通常同期をもう一度走らせ、削除に失敗した名前の last_error を
+    // 「上書きしません」の衝突文で上書きしてしまう。`force_overwrite_entries` は自分で
+    // 操作ロックを取って全クライアントを同期するので、`run` で足りる。
+    match state.run(|lib| lib.force_overwrite_entries()).await {
         Ok(_) => Redirect::to("/settings#codex").into_response(),
         Err(e) => failure(locale, e),
     }

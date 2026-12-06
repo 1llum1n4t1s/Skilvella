@@ -769,6 +769,124 @@ async fn sync_target_form_selects_multiple_clients() {
     assert!(!home.join(".grok/skills/skilvella").exists());
 }
 
+/// 強制上書きのボタンはリンク方式で有効なクライアントがあるときだけ出し、POSTはCSRFを要求して
+/// 成功時は設定画面へ戻す。入口と衝突する実フォルダーは置き換える。
+#[tokio::test]
+async fn force_overwrite_requires_csrf_and_shows_only_for_enabled_link_clients() {
+    use skilvella::model::SkillClient;
+    let root = common::isolated_root("force-overwrite");
+    let home = root.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let library = Library::open_for_user(&root.join("data"), &home, None).unwrap();
+    let state = AppState::new(library);
+    let server = common::HttpServer::start(state.clone()).await;
+    let base = server.base.clone();
+    let client = common::no_redirect_client();
+    let token = state.csrf.to_string();
+    let page = || async {
+        client
+            .get(format!("{base}/settings"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+    };
+    let action = "action=\"/settings/entries/overwrite\"";
+    assert!(!page().await.contains(action));
+    // Codexだけ有効なときも、リンク方式ではないので出さない。
+    state
+        .library
+        .set_clients_enabled(&[(SkillClient::Codex, true)])
+        .unwrap();
+    assert!(!page().await.contains(action));
+    state
+        .library
+        .set_clients_enabled(&[(SkillClient::Claude, true)])
+        .unwrap();
+    assert!(page().await.contains(action));
+
+    let conflict = home.join(".claude/skills/skilvella-search");
+    // 同期で作られたリンク（ジャンクション）だけを外す。
+    fs::remove_dir(&conflict)
+        .or_else(|_| fs::remove_file(&conflict))
+        .unwrap();
+    fs::create_dir_all(&conflict).unwrap();
+    fs::write(conflict.join("SKILL.md"), "mine").unwrap();
+    let url = format!("{base}/settings/entries/overwrite");
+    let post = |body: String| common::form_post(&client, &url).body(body).send();
+    assert_eq!(
+        post("csrf=wrong".into()).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        fs::read_to_string(conflict.join("SKILL.md")).unwrap(),
+        "mine"
+    );
+    let response = post(format!("csrf={token}")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()["location"].to_str().unwrap(),
+        "/settings#codex"
+    );
+    assert!(
+        fs::read_to_string(conflict.join("SKILL.md"))
+            .unwrap()
+            .contains("skilvella-search")
+    );
+    assert!(
+        fs::symlink_metadata(&conflict)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
+/// 画面からの強制上書きで削除に失敗した名前は、直後の通常同期の「上書きしません」で
+/// 隠れず、失敗の理由が last_error に残る。
+#[cfg(windows)]
+#[tokio::test]
+async fn force_overwrite_over_http_keeps_the_deletion_failure_in_last_error() {
+    use skilvella::model::SkillClient;
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = common::isolated_root("force-overwrite-fail");
+    let home = root.join("home");
+    let conflict = home.join(".claude/skills/skilvella-search");
+    fs::create_dir_all(&conflict).unwrap();
+    fs::write(conflict.join("notes.txt"), "mine").unwrap();
+    let library = Library::open_for_user(&root.join("data"), &home, None).unwrap();
+    let state = AppState::new(library);
+    state
+        .library
+        .set_clients_enabled(&[(SkillClient::Claude, true)])
+        .unwrap();
+    let server = common::HttpServer::start(state.clone()).await;
+    let client = common::no_redirect_client();
+    let _lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(conflict.join("notes.txt"))
+        .unwrap();
+    let response = common::form_post(
+        &client,
+        format!("{}/settings/entries/overwrite", server.base),
+    )
+    .body(format!("csrf={}", state.csrf))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let error = state
+        .library
+        .client_settings(SkillClient::Claude)
+        .unwrap()
+        .last_error;
+    assert!(error.contains("skilvella-search"), "{error}");
+    assert!(!error.contains("上書きしません"), "{error}");
+    assert!(conflict.join("notes.txt").is_file());
+}
+
 /// 設定画面の同期先は、このPCで検出したクライアントを通常表示し、それ以外を同じフォーム内の
 /// 折りたたみへ入れる。有効・生成済み・同期エラーありのクライアントは検出の有無にかかわらず
 /// 折りたたまない（`targets=true` の保存で黙って無効化されるのを防ぐ）。折りたたみ内の

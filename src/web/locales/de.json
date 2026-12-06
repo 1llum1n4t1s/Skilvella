@@ -318,5 +318,8 @@
   "この場所は「{name}」として管理中です。移動先に使うには、先に「{name}」を管理から外してください。": "Dieser Ort wird bereits als „{name}“ verwaltet. Um ihn als neuen Ort zu verwenden, beenden Sie zuerst die Verwaltung von „{name}“.",
   "フォルダーを読み取れません": "Ordner kann nicht gelesen werden",
   "フォルダーを移動しただけの場合は、公開状態・呼び出し方式・履歴を引き継げる「フォルダーの場所を変更」を使ってください。ここで切り替えると、別のフォルダーとして扱います。": "Wenn Sie den Ordner nur verschoben haben, verwenden Sie „Ordnerort ändern“, damit Veröffentlichung, Aufrufmodus und Verlauf erhalten bleiben. Ein Wechsel hier behandelt ihn als anderen Ordner.",
-  "フォルダー自体を読み取れない場合は、そのフォルダーの画面で場所を変更するか、管理から外してください:": "Wenn der Ordner selbst nicht gelesen werden kann, ändern Sie auf der Seite des Ordners seinen Ort oder beenden Sie die Verwaltung:"
+  "フォルダー自体を読み取れない場合は、そのフォルダーの画面で場所を変更するか、管理から外してください:": "Wenn der Ordner selbst nicht gelesen werden kann, ändern Sie auf der Seite des Ordners seinen Ort oder beenden Sie die Verwaltung:",
+  "全スキルを強制上書き": "Alle Skills erzwungen überschreiben",
+  "有効なリンク方式のクライアント（Claude Code・GitHub Copilot・Devin）の探索先で、入口と同名の既存のフォルダー・ファイル・別の場所へのリンクを削除し、入口のリンクに置き換えます。削除したものは戻せません。Codex・Grok・Cursor の入口は対象外です。": "In den Suchorten der Clients mit aktiviertem Link-Modus (Claude Code, GitHub Copilot, Devin) werden vorhandene Ordner, Dateien und Links auf andere Orte, die denselben Namen wie ein Eintrag haben, gelöscht und durch den Link des Eintrags ersetzt. Gelöschtes lässt sich nicht wiederherstellen. Die Einträge von Codex, Grok und Cursor sind nicht betroffen.",
+  "同名の既存のフォルダー・ファイル・リンクを削除して、全スキルの入口を強制的に上書きします。元に戻せません。実行しますか？": "Vorhandene Ordner, Dateien und Links mit demselben Namen werden gelöscht und die Einträge aller Skills erzwungen überschrieben. Das lässt sich nicht rückgängig machen. Möchten Sie fortfahren?"
 }

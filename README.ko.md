@@ -112,6 +112,8 @@ Claude Code는 `~/.claude/skills` 바로 아래 한 단계만 탐색하므로, �
 
 Claude Code의 입구만 원본 `SKILL.md`의 frontmatter 키 일부도 이어받습니다. 따라서 `context: fork`(와 `agent: Explore` 같은 `agent`)를 가진 스킬을 입구를 통해 호출해도 서브에이전트로 fork 실행할 수 있습니다. 이어받는 키는 `context`(`fork`만), `agent`와 `background`(`context: fork`일 때만), `model`, `effort`(`low`, `medium`, `high`, `xhigh`, `max`), `argument-hint`, `paths`입니다. 값은 타입을 검사하며, 잘못된 키만 버립니다. 권한이나 세션 전체를 바꾸는 키(`allowed-tools`, `disallowed-tools`, `hooks`)는 이어받지 않으며, `shell`, `when_to_use`, `license` 등도 이어받지 않습니다. `disable-model-invocation`과 `user-invocable`은 Skilvella의 "호출 방식" 설정을 따릅니다. 다른 클라이언트의 입구는 그대로입니다. 호출에 인수가 있으면 입구는 읽어 들인 스킬의 입력으로 사용하도록 에이전트에게 알립니다. `context: fork`를 가진 스킬의 입구에 한해, MCP로 본문을 읽게 하는 안내 대신 원본 `SKILL.md`의 본문을 그대로 포함하고 `arguments`도 이어받습니다. 본문에 `!`로 시작하는 동적 명령이나 `CLAUDE_SKILL_DIR`가 있거나, 입구 전체가 2 MiB를 넘거나, 본문이 비어 있으면 포함하지 않고 기존 안내를 사용합니다. `~/.claude/skills`는 Cursor와 Grok도 읽으므로 포함된 본문은 이들에게도 보입니다.
 
+유일한 예외는 설정 화면의 "모든 스킬 강제 덮어쓰기" 버튼입니다. 사용자가 직접 누를 때만, 활성화된 링크 방식 클라이언트(Claude Code·GitHub Copilot·Devin)의 탐색 폴더에서 같은 이름의 폴더·파일·다른 위치로의 링크를 삭제하고 입구 링크로 바꿉니다. 삭제한 것은 되돌릴 수 없으며, Codex·Grok·Cursor의 입구는 대상이 아닙니다.
+
 GitHub Copilot(Copilot CLI는 `~/.copilot/skills/<name>/SKILL.md`만 찾음)과 Devin도 같은 링크 방식과 규칙을 따릅니다. 같은 이름의 기존 항목은 덮어쓰지 않고, Skilvella가 만든 링크만 제거하며, 링크 폴더가 관리 폴더와 겹치면 동기화하지 않습니다. 직접 만든 Codex 진입점 링크를 승계하는 것은 Claude Code뿐입니다. Copilot CLI가 `disable-model-invocation`을 따르는지와 Devin의 탐색 깊이는 확인되지 않았습니다. 공식 문서에는 Copilot CLI가 스킬의 `user-invocable: false`를 적용하는지 나와 있지 않으므로(VS Code는 공식 지원), "자동 선택만"에서도 CLI에는 `/name`이 남을 수 있습니다.
 
 Cursor는 `~/.agents/skills`와 `~/.claude/skills`, GitHub Copilot은 `~/.agents/skills`, Devin은 `~/.agents/skills`와 `~/.copilot/skills`도 읽으므로, 여러 클라이언트를 켜면 같은 진입점이 중복으로 표시될 수 있습니다.

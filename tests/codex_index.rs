@@ -2084,6 +2084,156 @@ fn pinned_folders_are_adopted_only_when_they_match_the_template() {
     }
 }
 
+/// リンクが `target` を指したままか（`\\?\`・`\??\` の接頭辞と大文字小文字は無視）。
+fn points_to(link: &std::path::Path, target: &std::path::Path) -> bool {
+    let plain = |path: &std::path::Path| {
+        let text = path.to_string_lossy().to_lowercase();
+        text.trim_start_matches(r"\\?\")
+            .trim_start_matches(r"\??\")
+            .trim_end_matches(['/', '\\'])
+            .to_owned()
+    };
+    fs::read_link(link).is_ok_and(|actual| plain(&actual) == plain(target))
+}
+
+/// 強制上書き用の探索先: 実フォルダー（SKILL.md以外のファイル付き）・別の場所へのリンク・
+/// 入口に無い名前のフォルダーを置き、通常同期を1回通して衝突を作る。
+fn force_setup() -> (PathBuf, Library, PathBuf, PathBuf) {
+    let (base, library, id) = setup();
+    publish(&library, &id, true);
+    library.set_codex_policy(&id, false, true).unwrap();
+    let skills = base.join("home/.claude/skills");
+    fs::create_dir_all(&skills).unwrap();
+    fs::create_dir_all(skills.join("skilvella-search")).unwrap();
+    fs::write(skills.join("skilvella-search/SKILL.md"), "user skill").unwrap();
+    fs::write(skills.join("skilvella-search/notes.txt"), "mine").unwrap();
+    let elsewhere = base.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::write(elsewhere.join("keep.txt"), "keep").unwrap();
+    create_directory_link(&elsewhere, &skills.join("original")).unwrap();
+    fs::create_dir_all(skills.join("mine")).unwrap();
+    fs::write(skills.join("mine/SKILL.md"), "mine").unwrap();
+    (base, library, skills, elsewhere)
+}
+
+#[test]
+fn force_overwrite_replaces_only_conflicting_entries_and_is_repeatable() {
+    let (_base, library, skills, elsewhere) = force_setup();
+    library
+        .set_clients_enabled(&[(SkillClient::Claude, true)])
+        .unwrap();
+    // 通常の同期は従来どおり衝突を残し、何も消さない。
+    let error = claude_error(&library);
+    assert!(
+        error.contains("skilvella-search") && error.contains("original"),
+        "{error}"
+    );
+    assert!(skills.join("skilvella-search/notes.txt").is_file());
+    // `original` は別の場所を指したまま、`skilvella-search` は実フォルダーのまま。
+    assert!(points_to(&skills.join("original"), &elsewhere));
+    assert!(
+        fs::symlink_metadata(skills.join("skilvella-search"))
+            .unwrap()
+            .is_dir()
+    );
+
+    assert_eq!(library.force_overwrite_entries().unwrap(), 2);
+    assert!(
+        claude_error(&library).is_empty(),
+        "{}",
+        claude_error(&library)
+    );
+    for name in ["skilvella-search", "original"] {
+        assert!(is_link(&skills.join(name)), "{name}");
+        assert!(skills.join(name).join("SKILL.md").is_file(), "{name}");
+    }
+    assert!(!skills.join("skilvella-search/notes.txt").exists());
+    // リンクの指す先の中身には触れず、入口に無い名前のフォルダーも残す。
+    assert_eq!(
+        fs::read_to_string(elsewhere.join("keep.txt")).unwrap(),
+        "keep"
+    );
+    assert_eq!(
+        fs::read_to_string(skills.join("mine/SKILL.md")).unwrap(),
+        "mine"
+    );
+
+    // 二重の呼び出しは失敗せず、何も置換しない。
+    assert_eq!(library.force_overwrite_entries().unwrap(), 0);
+    assert!(
+        claude_error(&library).is_empty(),
+        "{}",
+        claude_error(&library)
+    );
+    assert!(is_link(&skills.join("original")));
+}
+
+#[test]
+fn force_overwrite_replaces_plain_files_and_spares_link_targets_inside_folders() {
+    let (_base, library, skills, elsewhere) = force_setup();
+    // 通常ファイルの衝突と、リンクを含む実フォルダーの衝突にする。
+    fs::remove_dir_all(skills.join("skilvella-search")).unwrap();
+    fs::write(skills.join("skilvella-search"), "plain file").unwrap();
+    fs::remove_dir(skills.join("original")).unwrap();
+    fs::create_dir_all(skills.join("original")).unwrap();
+    create_directory_link(&elsewhere, &skills.join("original/inner")).unwrap();
+    library
+        .set_clients_enabled(&[(SkillClient::Claude, true)])
+        .unwrap();
+    assert!(skills.join("skilvella-search").is_file());
+    assert_eq!(library.force_overwrite_entries().unwrap(), 2);
+    for name in ["skilvella-search", "original"] {
+        assert!(is_link(&skills.join(name)), "{name}");
+        assert!(skills.join(name).join("SKILL.md").is_file(), "{name}");
+    }
+    assert_eq!(
+        fs::read_to_string(elsewhere.join("keep.txt")).unwrap(),
+        "keep"
+    );
+}
+
+#[test]
+fn force_overwrite_deletes_nothing_for_disabled_clients_or_overlapping_sources() {
+    let (_base, library, skills, elsewhere) = force_setup();
+    // 有効にしたことがないクライアントでは何も削除しない。
+    assert_eq!(library.force_overwrite_entries().unwrap(), 0);
+    assert!(skills.join("skilvella-search/notes.txt").is_file());
+    // リンク置き場を管理フォルダーとして登録した状態でも削除しない。
+    library
+        .set_clients_enabled(&[(SkillClient::Claude, true)])
+        .unwrap();
+    library.add_source("links", &skills).unwrap();
+    assert_eq!(library.force_overwrite_entries().unwrap(), 0);
+    assert!(skills.join("skilvella-search/notes.txt").is_file());
+    assert!(points_to(&skills.join("original"), &elsewhere));
+    // 無効に戻した後も削除しない。
+    library
+        .set_clients_enabled(&[(SkillClient::Claude, false)])
+        .unwrap();
+    assert_eq!(library.force_overwrite_entries().unwrap(), 0);
+    assert!(skills.join("skilvella-search/notes.txt").is_file());
+}
+
+#[cfg(windows)]
+#[test]
+fn force_overwrite_keeps_going_when_one_entry_cannot_be_deleted() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (_base, library, skills, _elsewhere) = force_setup();
+    library
+        .set_clients_enabled(&[(SkillClient::Claude, true)])
+        .unwrap();
+    // 共有なしで開いたファイルが残るフォルダーは削除できない。
+    let _lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(skills.join("skilvella-search/notes.txt"))
+        .unwrap();
+    assert_eq!(library.force_overwrite_entries().unwrap(), 1);
+    assert!(claude_error(&library).contains("skilvella-search"));
+    assert!(is_link(&skills.join("original")));
+    assert!(skills.join("skilvella-search/notes.txt").is_file());
+}
+
 #[test]
 fn duplicate_parent_names_prefix_the_derived_entries() {
     let (base, library, id) = table_setup("", COMMAND_TABLE);

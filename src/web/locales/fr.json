@@ -318,5 +318,8 @@
   "この場所は「{name}」として管理中です。移動先に使うには、先に「{name}」を管理から外してください。": "Cet emplacement est déjà géré sous le nom « {name} ». Pour l'utiliser comme nouvel emplacement, cessez d'abord de gérer « {name} ».",
   "フォルダーを読み取れません": "Dossier illisible",
   "フォルダーを移動しただけの場合は、公開状態・呼び出し方式・履歴を引き継げる「フォルダーの場所を変更」を使ってください。ここで切り替えると、別のフォルダーとして扱います。": "Si vous avez seulement déplacé le dossier, utilisez « Modifier l'emplacement du dossier » pour conserver l'état de publication, le mode d'appel et l'historique. Changer ici le traite comme un autre dossier.",
-  "フォルダー自体を読み取れない場合は、そのフォルダーの画面で場所を変更するか、管理から外してください:": "Si le dossier lui-même est illisible, modifiez son emplacement ou cessez de le gérer depuis la page du dossier :"
+  "フォルダー自体を読み取れない場合は、そのフォルダーの画面で場所を変更するか、管理から外してください:": "Si le dossier lui-même est illisible, modifiez son emplacement ou cessez de le gérer depuis la page du dossier :",
+  "全スキルを強制上書き": "Forcer l’écrasement de toutes les skills",
+  "有効なリンク方式のクライアント（Claude Code・GitHub Copilot・Devin）の探索先で、入口と同名の既存のフォルダー・ファイル・別の場所へのリンクを削除し、入口のリンクに置き換えます。削除したものは戻せません。Codex・Grok・Cursor の入口は対象外です。": "Dans les emplacements de recherche des clients dont le mode lien est activé (Claude Code, GitHub Copilot, Devin), les dossiers, fichiers et liens vers d’autres emplacements existants portant le même nom qu’un point d’entrée sont supprimés et remplacés par le lien du point d’entrée. Les éléments supprimés ne peuvent pas être restaurés. Les points de Codex, Grok et Cursor ne sont pas concernés.",
+  "同名の既存のフォルダー・ファイル・リンクを削除して、全スキルの入口を強制的に上書きします。元に戻せません。実行しますか？": "Les dossiers, fichiers et liens existants du même nom seront supprimés et les points d’entrée de toutes les skills seront écrasés de force. Cette action est irréversible. Voulez-vous l’exécuter ?"
 }
