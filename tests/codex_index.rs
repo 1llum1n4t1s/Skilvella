@@ -2174,7 +2174,10 @@ fn force_overwrite_replaces_plain_files_and_spares_link_targets_inside_folders()
     // 通常ファイルの衝突と、リンクを含む実フォルダーの衝突にする。
     fs::remove_dir_all(skills.join("skilvella-search")).unwrap();
     fs::write(skills.join("skilvella-search"), "plain file").unwrap();
-    fs::remove_dir(skills.join("original")).unwrap();
+    // Windows のジャンクションは remove_dir、Unix のシンボリックリンクは remove_file で外す。
+    fs::remove_dir(skills.join("original"))
+        .or_else(|_| fs::remove_file(skills.join("original")))
+        .unwrap();
     fs::create_dir_all(skills.join("original")).unwrap();
     create_directory_link(&elsewhere, &skills.join("original/inner")).unwrap();
     library
