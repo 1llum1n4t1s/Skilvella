@@ -159,6 +159,12 @@ async fn browser_management_and_mcp_share_publication_and_live_files() {
             "{path}: missing escaped display name"
         );
         assert!(!body.contains(display_name));
+        if path.starts_with("/skills/") {
+            assert!(
+                body.contains("data-translate-bar"),
+                "{path}: no translate bar"
+            );
+        }
         if path.starts_with("/?repository_source=") || path == "/skills/new" {
             assert!(body.contains("value=\"test\""));
         }

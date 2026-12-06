@@ -83,6 +83,40 @@ const CLIENT_KEYS: &[(&str, &str)] = &[
         "プレビューを表示できませんでした。本文は編集欄に保持されています。",
     ),
     (
+        "translate-unsupported",
+        "このブラウザーは内蔵の翻訳に対応していません。デスクトップ版の Chrome または Edge で利用できます。",
+    ),
+    (
+        "translate-empty",
+        "翻訳するプレビューがありません。先にプレビューを更新してください。",
+    ),
+    (
+        "translate-detect-failed",
+        "原文の言語を判定できませんでした。「原文の言語」を選んでください。",
+    ),
+    (
+        "translate-same",
+        "原文と翻訳先が同じ言語（{language}）のため、翻訳しません。",
+    ),
+    (
+        "translate-pair-unavailable",
+        "この言語の組み合わせは、このブラウザーでは翻訳できません。",
+    ),
+    (
+        "translate-downloading",
+        "翻訳モデルをダウンロード中… {percent}%",
+    ),
+    ("translate-running", "翻訳中… {done}/{total}"),
+    (
+        "translate-done",
+        "{language}へ翻訳しました。編集欄の本文は変わりません。",
+    ),
+    (
+        "translate-failed",
+        "翻訳できませんでした。もう一度お試しください。",
+    ),
+    ("translate-restored", "原文に戻しました。"),
+    (
         "folder-dialog-opening",
         "フォルダー選択ダイアログを開いています…",
     ),

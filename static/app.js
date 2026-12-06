@@ -635,6 +635,165 @@
     });
   });
 
+  // プレビューの翻訳: ブラウザー内蔵の Translator API で、この端末の中だけで翻訳する。
+  // 編集欄・保存内容は触らず、#preview のテキストノードだけを差し替える（コードブロックは除く）。
+  document.querySelectorAll("[data-translate-bar]").forEach(bar => {
+    const preview = document.getElementById("preview");
+    const sourceSelect = bar.querySelector("[data-translate-source]");
+    const targetSelect = bar.querySelector("[data-translate-target]");
+    const runButton = bar.querySelector("[data-translate-run]");
+    const resetButton = bar.querySelector("[data-translate-reset]");
+    const status = bar.querySelector("[data-translate-status]");
+    if (!preview || !sourceSelect || !targetSelect || !runButton || !resetButton || !status) return;
+    bar.hidden = false;
+    const defaultNote = status.textContent;
+    const say = text => { status.textContent = text; };
+    if (!("Translator" in self)) {
+      sourceSelect.disabled = true;
+      targetSelect.disabled = true;
+      runButton.disabled = true;
+      say(t("translate-unsupported"));
+      return;
+    }
+    const normalize = tag => {
+      const lower = String(tag).toLowerCase();
+      if (lower.startsWith("zh")) return /tw|hk|mo|hant/.test(lower) ? "zh-Hant" : "zh";
+      return lower.split("-")[0];
+    };
+    const nameOf = tag => [...targetSelect.options].find(option => option.value === tag)?.textContent ?? tag;
+    const initialTarget = normalize(document.documentElement.lang || "en");
+    targetSelect.value = [...targetSelect.options].some(option => option.value === initialTarget) ? initialTarget : "en";
+    let generation = 0;
+    let refreshing = 0;
+    let busy = false;
+    let originals = null;
+    let previousLang = null;
+    const restoreLang = () => {
+      if (previousLang === null) return;
+      if (previousLang) preview.setAttribute("lang", previousLang); else preview.removeAttribute("lang");
+      previousLang = null;
+    };
+    // 原文へ戻す。テキストは、まだ画面にあるノードだけを戻す。
+    const restore = () => {
+      generation++;
+      if (originals) for (const { node, text } of originals) node.data = text;
+      originals = null;
+      restoreLang();
+      resetButton.hidden = true;
+    };
+    // 「プレビューを更新」で #preview が差し替わったら、翻訳の状態を捨てる。
+    new MutationObserver(() => {
+      if (!originals && !busy) return;
+      generation++;
+      originals = null;
+      busy = false;
+      restoreLang();
+      resetButton.hidden = true;
+      runButton.disabled = false;
+      say(defaultNote);
+    }).observe(preview, { childList: true });
+    const monitor = monitored => monitored.addEventListener("downloadprogress", event =>
+      say(t("translate-downloading", { percent: Math.round(event.loaded * 100) })));
+    const collect = () => {
+      const walker = document.createTreeWalker(preview, NodeFilter.SHOW_TEXT, {
+        acceptNode: node => node.data.trim() && !node.parentElement?.closest("pre, code, script, style")
+          ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT
+      });
+      const nodes = [];
+      while (walker.nextNode()) nodes.push(walker.currentNode);
+      return nodes;
+    };
+    const translateChunk = async (translator, text) => {
+      const [, lead, core, trail] = text.match(/^(\s*)([\s\S]*?)(\s*)$/);
+      return core ? lead + await translator.translate(core) + trail : text;
+    };
+    // 長い文は、文の区切りで800字前後に分けて順に訳す。
+    const translateText = async (translator, text) => {
+      const limit = 800;
+      if (text.length <= limit) return translateChunk(translator, text);
+      const chunks = [];
+      let current = "";
+      for (const sentence of text.match(/[^。！？.!?\n]+[。！？.!?]*\s*|\n+/g) ?? [text]) {
+        if (current && current.length + sentence.length > limit) { chunks.push(current); current = ""; }
+        current += sentence;
+        while (current.length > limit) { chunks.push(current.slice(0, limit)); current = current.slice(limit); }
+      }
+      if (current) chunks.push(current);
+      let result = "";
+      for (const chunk of chunks) result += await translateChunk(translator, chunk);
+      return result;
+    };
+    const detectSource = async nodes => {
+      if (!("LanguageDetector" in self) || await LanguageDetector.availability() === "unavailable") return null;
+      const detector = await LanguageDetector.create({ monitor });
+      try {
+        const [best] = await detector.detect(nodes.map(node => node.data).join("\n").slice(0, 2000));
+        return best && best.detectedLanguage !== "und" ? normalize(best.detectedLanguage) : null;
+      } finally {
+        detector.destroy?.();
+      }
+    };
+    async function run() {
+      if (busy) return;
+      if (originals) restore();
+      const mine = ++generation;
+      const nodes = collect();
+      if (nodes.length === 0) { say(t("translate-empty")); return; }
+      busy = true;
+      runButton.disabled = true;
+      let translator = null;
+      try {
+        const target = targetSelect.value;
+        const source = sourceSelect.value || await detectSource(nodes);
+        if (generation !== mine) return;
+        if (!source) { say(t("translate-detect-failed")); return; }
+        if (source === target) { say(t("translate-same", { language: nameOf(source) })); return; }
+        const options = { sourceLanguage: source, targetLanguage: target };
+        if (await Translator.availability(options) === "unavailable") { say(t("translate-pair-unavailable")); return; }
+        if (generation !== mine) return;
+        translator = await Translator.create({ ...options, monitor });
+        const translated = [];
+        for (const node of nodes) {
+          say(t("translate-running", { done: translated.length, total: nodes.length }));
+          translated.push(await translateText(translator, node.data));
+          if (generation !== mine) return;
+        }
+        // すべて訳せてから差し替えるので、途中で失敗しても原文のまま残る。
+        originals = nodes.map(node => ({ node, text: node.data }));
+        nodes.forEach((node, index) => { node.data = translated[index]; });
+        previousLang = preview.getAttribute("lang") ?? "";
+        preview.setAttribute("lang", target);
+        resetButton.hidden = false;
+        say(t("translate-done", { language: nameOf(target) }));
+      } catch {
+        if (generation === mine) say(t("translate-failed"));
+      } finally {
+        translator?.destroy?.();
+        if (generation === mine) { busy = false; runButton.disabled = false; }
+      }
+    }
+    // 組み合わせが分かっているときは、使えない組み合わせを先に知らせる。
+    async function refresh() {
+      const mine = ++refreshing;
+      if (busy) return;
+      runButton.disabled = false;
+      say(defaultNote);
+      const source = sourceSelect.value;
+      const target = targetSelect.value;
+      if (!source) return;
+      if (source === target) { say(t("translate-same", { language: nameOf(source) })); return; }
+      try {
+        const availability = await Translator.availability({ sourceLanguage: source, targetLanguage: target });
+        if (mine !== refreshing || busy) return;
+        if (availability === "unavailable") { runButton.disabled = true; say(t("translate-pair-unavailable")); }
+      } catch { /* 実行時に結果を知らせる。 */ }
+    }
+    runButton.addEventListener("click", () => { void run(); });
+    resetButton.addEventListener("click", () => { restore(); say(t("translate-restored")); runButton.focus(); });
+    sourceSelect.addEventListener("change", () => { void refresh(); });
+    targetSelect.addEventListener("change", () => { void refresh(); });
+  });
+
   // 狭い幅ではフォルダーの枠を畳み、一覧を先に見せる。広い幅では常に開く。
   // 空の状態や入力済みの値があるときは、狭い幅でも開いたままにする。
   document.querySelectorAll("[data-sidebar-fold]").forEach(fold => {
