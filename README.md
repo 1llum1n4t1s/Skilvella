@@ -4,17 +4,17 @@
 
 A local app that organizes `SKILL.md` files in your browser and loads only the skills you need through MCP, with just three MCP tools.
 
-Search, edit, tag, publish, and restore skills, with conflict and error checks. Windows, macOS, and Linux.
+Search, edit, tag, publish, and restore skills on Windows, macOS, and Linux.
 
 ## Getting started
 
-Run [SkilvellaApp-win-Setup.exe](https://skilvella.kagayoi.com/SkilvellaApp-win-Setup.exe). Or get [Windows x64](https://skilvella.kagayoi.com/portable/Skilvella-windows-x86_64.zip) or [Mac Apple Silicon](https://skilvella.kagayoi.com/portable/Skilvella-macos-aarch64.tar.gz). Verify packages with [`SHA256SUMS.txt`](https://skilvella.kagayoi.com/portable/SHA256SUMS.txt); portable versions up to 1.1.8 need one manual download. Setup starts at sign-in; quit an old ZIP version from its tray icon before installing. For Linux or source builds, see the [development guide](docs/DEVELOPMENT.md).
+Run [SkilvellaApp-win-Setup.exe](https://skilvella.kagayoi.com/SkilvellaApp-win-Setup.exe). Or get [Windows x64](https://skilvella.kagayoi.com/portable/Skilvella-windows-x86_64.zip) or [Mac Apple Silicon](https://skilvella.kagayoi.com/portable/Skilvella-macos-aarch64.tar.gz). Verify packages with [`SHA256SUMS.txt`](https://skilvella.kagayoi.com/portable/SHA256SUMS.txt); portable versions up to 1.1.8 need one manual download. Setup starts at sign-in; quit old ZIP versions first. For Linux or source builds, see the [development guide](docs/DEVELOPMENT.md).
 
 Open [http://127.0.0.1:7465/](http://127.0.0.1:7465/) or click the tray / menu bar icon (right-click for "Check for updates", "Restart service", "Quit"). Use `--no-tray` without a display.
 
 ## Managing your library
 
-Folders are on the left, skills on the right. On first launch `~/.agents/skills`, `$CODEX_HOME/skills`, or `~/.codex/skills` is registered. "+ Add folder" registers a folder as is; files are never moved, and overlapping folders are refused. `SKILL.md` is found recursively (skipping links, `.git`, `node_modules`, `target`, `.work`). If you move a folder, use "Change folder location"; "Stop managing" never deletes files.
+On first launch `~/.agents/skills`, `$CODEX_HOME/skills`, or `~/.codex/skills` is registered. "+ Add folder" registers a folder as is; files are never moved, and overlapping folders are refused. `SKILL.md` is found recursively (skipping links, `.git`, `node_modules`, `target`, `.work`). Moved folders use "Change folder location"; "Stop managing" never deletes files.
 
 New readable skills are published to MCP; change it in the "Status" column. Edits save to the real file, and external edits are watched. Fix problems from "Read errors". Missing skills keep their registrations under "Missing".
 
@@ -40,11 +40,11 @@ To avoid double loading, keep skills outside agents' standard discovery paths.
 
 ## Automatic selection and command suggestions
 
-Under "Settings" → "Invocation entry sync", choose Codex, Claude Code, Grok, Cursor, GitHub Copilot, or Devin. Per skill, choose "Invocation mode": Search only (default), Command suggestions only, Automatic selection only, or both. The command (`$name` for Codex, `/name` elsewhere) is shown in the list; bulk changes work per selection or per source.
+Under "Settings" → "Invocation entry sync", choose Codex, Claude Code, Grok, Cursor, GitHub Copilot, or Devin. Per skill, choose "Invocation mode": Search only (default), Command suggestions only, Automatic selection only, or both. Commands are `$name` for Codex and `/name` elsewhere.
 
-Sub-commands found in the command table (`## Commands`) of a skill's original `SKILL.md` can be called as one command joined to the skill name, such as `/impeccable-polish`. These shortcuts are created only when the parent's invocation mode includes command suggestions, and they are never selected automatically. A hand-made pinned folder of the same name is replaced if it meets the conditions.
+Sub-commands found in the command table (`## Commands`) of a skill's original `SKILL.md` can be called as one command joined to the skill name, such as `/impeccable-polish`. They exist only when the parent offers command suggestions, are never selected automatically, and replace a matching hand-made pinned folder.
 
-Entries live under each client's folder (such as `~/.claude/skilvella/skills`), linked into `skills` where needed. Same-name skills are never overwritten; conflicts show as sync errors. The only exception is the "Force overwrite all skills" button in Settings, which you press by hand: for the enabled link-based clients (Claude Code, GitHub Copilot, Devin) it deletes the same-name folders, files and links in their skills folder and replaces them with entry links. Deleted items cannot be restored; Codex, Grok and Cursor entries are not affected. The Claude Code entry carries safe frontmatter (`context: fork`, `agent`, `model`, `effort`, …), and a `context: fork` skill embeds its body unless it uses `!` commands or `CLAUDE_SKILL_DIR`. Disabling sync removes only Skilvella's entries.
+Entries live under each client's folder (such as `~/.claude/skilvella/skills`), linked into `skills` where needed. Same-name skills are never overwritten; conflicts show as sync errors. Only the "Force overwrite all skills" button in Settings, pressed by hand, deletes conflicting folders, files and links for enabled link-based clients (Claude Code, GitHub Copilot, Devin) and replaces them with entry links; deletions cannot be undone. Claude Code entries carry safe frontmatter such as `context: fork`. Disabling sync removes only Skilvella's entries.
 
 <a id="display-settings"></a>
 
