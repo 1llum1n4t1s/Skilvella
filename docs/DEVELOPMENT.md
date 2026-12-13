@@ -87,7 +87,7 @@ cargo test --locked --features release-update-test --test release_update -- <起
 
 ### Windowsインストーラーの追加配布
 
-Windows x64で、固定版のVelopack CLI 1.2.161（`velopack` crateと同じ版）とRustのビルド環境を使います。Windowsのチャネルは `win`、パッケージの発行元は `Kagayoi` です。同梱する README.md のリンクを `git rev-parse HEAD` のコミットへ向けるため、Gitの作業ツリーと `git` コマンドも必要です。空の作業用ディレクトリをGit作業ツリー外に用意し、リポジトリルートで次を実行します。
+Windows x64で、Velopack CLI（NuGetの最新安定版をスクリプトが解決して導入します。`velopack` crateが同じ版でなければ停止するので、crateを最新安定版に更新してから再実行します）とRustのビルド環境を使います。Windowsのチャネルは `win`、パッケージの発行元は `Kagayoi` です。同梱する README.md のリンクを `git rev-parse HEAD` のコミットへ向けるため、Gitの作業ツリーと `git` コマンドも必要です。空の作業用ディレクトリをGit作業ツリー外に用意し、リポジトリルートで次を実行します。
 
 ```powershell
 pwsh -NoProfile -File ./tools/pack-windows-installer.ps1 -WorkDirectory D:\work\skilvella-installer

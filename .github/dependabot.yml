@@ -11,7 +11,7 @@ updates:
       timezone: "Asia/Tokyo"
     groups:
       # velopack（Windowsインストーラー版のみ）は、tools/pack-windows-installer.ps1 が
-      # 固定するVelopack CLIと同じ版にそろえる必要がある。他の依存とまとめず、
+      # 解決するVelopack CLIの最新安定版と同じ版にそろえる必要がある。他の依存とまとめず、
       # 安定版が出るたびにメジャー更新も含めて単独のPRで知らせる。
       # 1.2.161 は zip 8.x に依存しており、zip の脆弱性警告の解消は
       # zip 9 系へ移行した velopack 安定版への更新で行う。

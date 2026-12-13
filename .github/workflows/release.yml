@@ -187,7 +187,7 @@ jobs:
     permissions:
       contents: read
     env:
-      # vpk 1.2.161 は .NET 9 ランタイム向け。ランナーに無い場合でも新しい版のランタイムで動かす
+      # vpk は .NET 9 ランタイム向け。ランナーに無い場合でも新しい版のランタイムで動かす
       # （無いと vpk が起動できず、梱包スクリプトの版確認で止まる）。
       DOTNET_ROLL_FORWARD: Major
     defaults:
@@ -200,20 +200,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Rust と Velopack CLI を準備
+      - name: Rust を準備
         run: |
           # rust-toolchain.toml の版を使う。
+          # Velopack CLI (vpk) は tools/pack-windows-installer.ps1 が NuGet の最新安定版を解決して導入・照合する。
           rustup toolchain install --no-self-update
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           rustup target add x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # tools/pack-windows-installer.ps1 が要求する固定版。
-          dotnet tool install --global vpk --version 1.2.161
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # 起動できることをここで確かめる（失敗時は vpk 自身のエラーをログに残す）。
-          # 色付け用のエスケープシーケンスを取り除いてから版を照合する。
-          $help = (vpk --help 2>&1 | Out-String) -replace "`e\[[0-9;]*m", ''
-          if ($help -notmatch '\bVelopack CLI 1\.2\.161\b') { Write-Host $help; throw 'vpk 1.2.161 could not start.' }
 
       - name: 本体をビルド
         # 依存 crate の build script も動くため、この step には署名用 Secrets を渡さない。

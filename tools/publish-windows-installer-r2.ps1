@@ -4,7 +4,7 @@
 # アプリの自動更新は https://skilvella.kagayoi.com の releases.win.json と full nupkg を読むため、
 # Setup だけでなくこれらも置く必要がある。
 #
-# 方式は同じ Velopack 1.2.161 でR2配信している Shisui / Lumin4ti / Edictora に合わせる
+# 方式は同じ Velopack でR2配信している Shisui / Lumin4ti / Edictora に合わせる
 # （同梱の R2Distribution.Common.ps1 / R2Transfer.Core.cs は同一のコピー。Node.js・Wrangler 不要）。
 # - 版付きの成果物（*.nupkg、版番号を含む名前）は「新規作成のみ」で配信し、既存オブジェクトを上書きしない。
 #   同じ名前が既にあれば内容のハッシュを照合し、一致しなければ失敗する。
