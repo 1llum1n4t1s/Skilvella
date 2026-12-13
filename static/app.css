@@ -188,6 +188,10 @@ code { font-size: var(--text-sm); }
 .search-row button { min-height: 44px; padding-inline: 24px; }
 .filters { display: flex; gap: 16px; align-items: end; flex-wrap: wrap; }
 .filters > label { flex: 1; min-width: 140px; }
+.filters :is(input, select) { height: 38px; }
+.panel > form > label[for] { margin-bottom: 8px; }
+/* パネルの先頭の段落は、上の余白を足さない。 */
+.panel > p:first-child, .panel input[type=hidden] + p { margin-top: 0; }
 .notice {
   margin: 0 0 24px; padding: 12px 16px;
   border: 1px solid var(--published-line); border-radius: var(--radius);
@@ -272,7 +276,7 @@ tbody tr.just-changed { animation: settle 2.4s var(--ease); }
 .skill-name:hover { color: var(--accent-strong); text-decoration: underline; }
 .select-all { flex-direction: row; align-items: center; min-width: var(--target); min-height: var(--target); gap: 8px; font-size: 14px; font-weight: 500; cursor: pointer; }
 .select-all-text { display: none; }
-.description { margin: 4px 0 8px; color: var(--ink-2); line-height: 20px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.description { margin: 4px 0 8px; color: var(--ink-2); line-height: 20px; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
 /* 印: 公開状態とパスは、等幅のラベルテープ風の小さなタグで示す。 */
 .badge, .path, .folder-location code {
@@ -363,6 +367,7 @@ code.command { display: inline-block; padding: 2px 8px; border-radius: 6px; back
 .stack { display: flex; flex-direction: column; gap: 16px; }
 .stack .note { margin: -8px 0 0; }
 .stack > .button { align-self: flex-start; }
+.stack > .actions { margin-top: 0; }
 .stack > p { margin: 0; }
 /* 見出しと最初の項目の間は、見出し側の余白を足さず gap の1回だけにする。設定の入力欄は読める幅に収める。 */
 .stack > h2 { margin-bottom: 0; }
@@ -419,7 +424,7 @@ code.command { display: inline-block; padding: 2px 8px; border-radius: 6px; back
 .folder-location { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }
 .folder-info .error-text { display: inline; font-size: inherit; line-height: inherit; }
 .folder-actions { display: grid; gap: 16px; border-top: 1px solid var(--line); margin-top: 4px; padding-top: 16px; }
-.folder-actions form > .note { display: inline-block; margin-left: 12px; }
+.folder-danger > .note { display: inline-block; margin-left: 12px; }
 .folder-manage { margin: 0; }
 .folder-manage > .folder-actions { border-top: 0; margin-top: 0; padding-top: 0; }
 .folder-actions > .folder-danger { border-top: 1px solid var(--danger-line); margin-top: 8px; padding-top: 16px; }
@@ -459,6 +464,7 @@ details[open] > summary::before { transform: rotate(45deg) !important; }
   .detail-grid { grid-template-columns: 1fr; }
   .detail-grid aside { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
   .detail-grid aside .panel { margin: 0; }
+  .detail-grid > .panel { margin-bottom: 0; }
 }
 /* 状態の列が狭くなる幅では、公開の切り替えとエラー表示を折り返す。 */
 @media (max-width: 1180px), (min-width: 1321px) and (max-width: 1440px) {
@@ -514,7 +520,8 @@ details[open] > summary::before { transform: rotate(45deg) !important; }
 /* 狭い幅では濃紺の列を上の帯にし、固定せず本文と一緒にスクロールする。 */
 @media (max-width: 960px) {
   :root { --page: 24px; }
-  .app { display: block; }
+  .app { display: flex; flex-direction: column; }
+  .page { flex: 1; }
   .rail { position: static; height: auto; overflow: visible; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px var(--page); }
   .brand { padding: 0; }
   .theme-switch { margin: 0 0 0 auto; }
@@ -557,6 +564,7 @@ details[open] > summary::before { transform: rotate(45deg) !important; }
   .bulk > strong { width: 100%; }
   .bulk label { max-width: none; }
   .bulk button { width: 100%; }
+  .detail-grid { gap: 16px; }
   .detail-grid aside { display: block; }
   .detail-grid aside .panel { margin-bottom: 16px; }
   .actions { flex-wrap: wrap; }
@@ -565,7 +573,7 @@ details[open] > summary::before { transform: rotate(45deg) !important; }
   .table-wrap { overflow-x: visible; border: 0; border-radius: 0; background: none; box-shadow: none; }
   .library-tools ~ .table-wrap { border: 0; }
   .bulk-bar .bulk { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 12px; padding: 8px 16px; }
-  .bulk-bar .bulk > strong { width: auto; min-height: 0; grid-column: 1; grid-row: 1; }
+  .bulk-bar .bulk > strong { width: auto; min-height: 0; grid-column: 1; grid-row: 1; align-self: center; }
   .bulk-bar .bulk > button { width: auto; margin-left: 0; grid-column: 2; grid-row: 1; }
   .bulk-bar .bulk-fields { grid-column: 1 / -1; grid-row: 2; }
   .bulk .bulk-fields > summary { display: inline-flex; }
@@ -614,7 +622,7 @@ details[open] > summary::before { transform: rotate(45deg) !important; }
   .search-row button { padding-inline: 16px; }
   .confirmation-dialog { padding: 16px; }
   .confirmation-actions button { flex: 1; }
-  .folder-actions form > .note { display: block; margin: 8px 0 0; }
+  .folder-danger > .note { display: block; margin: 8px 0 0; }
   /* 同期先の状態表は1クライアントずつ縦に並べ、列名を各値の前に出す。 */
   .client-status thead { display: none; }
   .client-status, .client-status tbody, .client-status tr, .client-status th[scope="row"], .client-status td { display: block; width: 100%; }
