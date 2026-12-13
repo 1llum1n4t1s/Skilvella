@@ -34,7 +34,7 @@ Setup版は24時間間引きの自動取得と次回起動時の適用を行い�
 
 ## 表示設定
 
-言語の決定、9言語の辞書、テーマ、設定フォームの自動保存は [display-settings.md](docs/design/display-settings.md) にあります。
+言語の決定、9言語の辞書、テーマ、設定フォームの自動保存は [display-settings.md](docs/design/display-settings.md) にあります。画面の構成・色・状態の示し方は [visual-system.md](docs/design/visual-system.md) です。
 
 ## Codexの呼び出し入口
 

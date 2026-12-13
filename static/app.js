@@ -550,6 +550,9 @@
         try { result = await response.json(); } catch { /* 下で失敗として扱う。 */ }
         if (!response.ok || typeof result.published !== "boolean") throw new Error(typeof result.error === "string" ? result.error : `HTTP ${response.status}`);
         saved = value;
+        // 切り替えた行を少しの間だけ示し、どこが変わったかを分かるようにする。
+        const row = form.closest("tr");
+        if (row) { row.classList.remove("just-changed"); void row.offsetWidth; row.classList.add("just-changed"); }
         const warning = document.getElementById("codex-sync-warning");
         if (warning && typeof result.last_error === "string") {
           warning.querySelector("#codex-sync-error").textContent = result.last_error;

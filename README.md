@@ -14,7 +14,7 @@ Open [http://127.0.0.1:7465/](http://127.0.0.1:7465/) or click the tray / menu b
 
 ## Managing your library
 
-On first launch `~/.agents/skills`, `$CODEX_HOME/skills`, or `~/.codex/skills` is registered. "+ Add folder" registers a folder as is; files are never moved, and overlapping folders are refused. `SKILL.md` is found recursively (skipping links, `.git`, `node_modules`, `target`, `.work`). Moved folders use "Change folder location"; "Stop managing" never deletes files.
+On first launch `~/.agents/skills`, `$CODEX_HOME/skills`, or `~/.codex/skills` is registered. "Add folder" registers a folder as is; files are never moved, and overlapping folders are refused. `SKILL.md` is found recursively (skipping links, `.git`, `node_modules`, `target`, `.work`). Moved folders use "Change folder location"; "Stop managing" never deletes files.
 
 New readable skills are published to MCP; change it in the "Status" column. Edits save to the real file, and external edits are watched. Fix problems from "Read errors". Missing skills keep their registrations under "Missing".
 
@@ -50,7 +50,7 @@ Entries live under each client's folder (such as `~/.claude/skilvella/skills`), 
 
 ## Display settings
 
-Change folder display names, the language (automatic or one of nine), and the theme. CLI and tray follow `SKILVELLA_LANGUAGE`, then the locale.
+Change folder display names, the language (automatic or one of nine), and the theme. The buttons at the bottom of the left column (at the top in narrow windows) switch the theme too. CLI and tray follow `SKILVELLA_LANGUAGE`, then the locale.
 
 ## Data and backups
 
