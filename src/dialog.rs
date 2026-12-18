@@ -116,7 +116,7 @@ mod platform {
             FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog,
             IFileOpenDialog, SIGDN_FILESYSPATH,
         };
-        use windows::core::{HRESULT, PCWSTR};
+        use windows::core::PCWSTR;
 
         struct Apartment;
         impl Drop for Apartment {
@@ -137,7 +137,7 @@ mod platform {
             dialog.SetTitle(PCWSTR(wide_title.as_ptr()))?;
             let hwnd = owner.as_ref().map(|owner| HWND(owner.0 as _));
             if let Err(error) = dialog.Show(hwnd) {
-                if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
+                if error.code() == ERROR_CANCELLED.to_hresult() {
                     return Ok(Picked::Cancelled);
                 }
                 return Err(error.into());
