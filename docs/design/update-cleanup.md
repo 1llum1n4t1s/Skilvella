@@ -4,7 +4,7 @@
 
 更新後に残る自分の一時物は、起動ごとに1回、専用スレッド（`src/update/cleanup.rs`）で片付けます。対象は、実行ファイルと同じフォルダーの更新ステージ `.skilvella-update-<UUID>`（小文字・ハイフン区切りの標準形式のUUID）と、データフォルダーの自動更新設定の保存途中の一時ファイル `.app-update.json.<UUID>.tmp` だけです。次の条件をすべて満たすものだけを消します。
 
-1. ステージは通常のディレクトリで、直下が更新処理の作る既知の名前（`new-binary`・ヘルパー複製・`plan.json`・`update.log`・`ready`/`commit`/`cancel`/`complete`・`previous-binary`・`managed-version`・`failed-version`・`cache-<UUID>.json`）だけです。未知の名前やリンク・reparse pointを1つでも含むものは触れません。
+1. ステージは通常のディレクトリで、直下が更新処理の作る既知の名前（`new-binary`・ヘルパー複製・`plan.json`・`update.log`・`ready`/`commit`/`cancel`/`complete`・`previous-binary`・`managed-version`・`failed-version`・`cache-<UUID>.json`・`marker-<UUID>`）だけです。未知の名前やリンク・reparse pointを1つでも含むものは触れません。
 2. ステージ自身と直下の最終更新が24時間より古いこと。未来の時刻は新しいとみなします。更新の途中や復旧用の `previous-binary` を使う場面を避けるためです。
 3. 更新と同じOSファイルロック（`.skilvella-update.lock`）を取得できること。取れなければ更新の進行中として何も消しません。候補がなければロックファイルも作りません。
 4. 現在のプロセスの実行ファイルを含むステージ（ヘルパーとして動作中）は消しません。Windowsで稼働中のヘルパー複製を消せないステージは、半端に壊さず丸ごと残します。

@@ -187,6 +187,10 @@ fn is_stage_file_name(name: &str) -> bool {
             .strip_prefix("cache-")
             .and_then(|rest| rest.strip_suffix(".json"))
             .is_some_and(is_hyphenated_uuid)
+        // 合図ファイル（`ready`/`commit`/`cancel`）を原子的に置く前の一時ファイル（`publish_marker`）。
+        || name
+            .strip_prefix("marker-")
+            .is_some_and(is_hyphenated_uuid)
 }
 
 fn sweep_settings_temporaries(data_dir: &Path, now: SystemTime, report: &mut Report) {
@@ -317,12 +321,17 @@ mod tests {
     fn removes_only_old_owned_stage() {
         let f = Fixture::new("stage");
         let exe = super::super::executable_name();
+        // 中断で残った置換前の一時ファイル（`publish_marker`・`launcher_pointer`）も既知の名前。
+        let marker = format!("marker-{}", uuid::Uuid::new_v4());
+        let pointer = format!("cache-{}.json", uuid::Uuid::new_v4());
         let stage_files = [
             "new-binary",
             "plan.json",
             "update.log",
             "previous-binary",
             exe,
+            marker.as_str(),
+            pointer.as_str(),
         ];
         let old = f.stage(&stage_files);
         // 現行版の実体とロックは対象外。
@@ -345,6 +354,8 @@ mod tests {
         }
         // 未知のファイルを含むステージ（利用者の物とみなす）。
         let foreign = f.stage(&["plan.json", "my-notes.txt"]);
+        // 接頭辞だけ合う名前（UUIDでない一時ファイル風）を含むステージも利用者の物とみなす。
+        let foreign_marker = f.stage(&["plan.json", "marker-notes"]);
         // 通常ファイルの `.skilvella-update-<UUID>`（フォルダーでない）。
         let file_like = f
             .root
@@ -359,7 +370,7 @@ mod tests {
         assert!(!old.exists());
         assert!(f.target().is_file());
         assert!(f.root.join("bin").join(".skilvella-update.lock").is_file());
-        assert!(foreign.is_dir() && file_like.is_file());
+        assert!(foreign.is_dir() && foreign_marker.is_dir() && file_like.is_file());
         for name in &decoys {
             assert!(f.root.join("bin").join(name).is_dir(), "{name}");
         }

@@ -847,40 +847,27 @@ fn launcher_mutex_name(root: &Path) -> anyhow::Result<String> {
         path.is_ascii(),
         "For a non-ASCII launcher path, update using Skilvella-Latest.ps1"
     );
-    let path = unsafe {
-        use windows_sys::Win32::Storage::FileSystem::{GetFullPathNameW, GetLongPathNameW};
-        let input: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
-        // .NET GetFullPath は拡張パスをそのまま返し、通常パスの 8.3 名を展開する。
-        // GitHub Actions の RUNNER~1 などでもランチャーと同じ名前を使う。
-        if path.starts_with(r"\\?\") {
-            path.to_owned()
+    // .NET GetFullPath は拡張パスをそのまま返し、通常パスの 8.3 名を展開する。
+    // GitHub Actions の RUNNER~1 などでもランチャーと同じ名前を使う。
+    // std::path::absolute は Windows では通常パスを GetFullPathNameW で正規化する。
+    let path = if path.starts_with(r"\\?\") {
+        path.to_owned()
+    } else {
+        let normalized = std::path::absolute(path)
+            .ok()
+            .and_then(|absolute| absolute.into_os_string().into_string().ok())
+            .context("Could not normalize the launcher path")?;
+        if !normalized.contains('~') {
+            normalized
         } else {
-            let length = GetFullPathNameW(
-                input.as_ptr(),
-                0,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            );
-            ensure!(length > 0, "Could not normalize the launcher path");
-            let mut output = vec![0u16; length as usize];
-            let written = GetFullPathNameW(
-                input.as_ptr(),
-                length,
-                output.as_mut_ptr(),
-                std::ptr::null_mut(),
-            );
-            ensure!(
-                written > 0 && written < length,
-                "Could not normalize the launcher path"
-            );
-            let normalized = String::from_utf16(&output[..written as usize])?;
-            if !normalized.contains('~') {
-                normalized
-            } else {
-                let length = GetLongPathNameW(output.as_ptr(), std::ptr::null_mut(), 0);
+            use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
+            let input: Vec<u16> = normalized.encode_utf16().chain(Some(0)).collect();
+            // NUL 終端の入力と、長さを渡した出力バッファーだけを参照する。
+            unsafe {
+                let length = GetLongPathNameW(input.as_ptr(), std::ptr::null_mut(), 0);
                 ensure!(length > 0, "Could not expand the launcher path");
                 let mut expanded = vec![0u16; length as usize];
-                let written = GetLongPathNameW(output.as_ptr(), expanded.as_mut_ptr(), length);
+                let written = GetLongPathNameW(input.as_ptr(), expanded.as_mut_ptr(), length);
                 ensure!(
                     written > 0 && written < length,
                     "Could not expand the launcher path"
