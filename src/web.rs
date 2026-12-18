@@ -2273,7 +2273,7 @@ async fn asset(Path(name): Path<String>) -> Response {
 async fn favicon() -> Response {
     (
         [(header::CONTENT_TYPE, "image/x-icon")],
-        include_bytes!("../static/icons/skilvella.ico").as_slice(),
+        crate::APP_ICON_ICO,
     )
         .into_response()
 }

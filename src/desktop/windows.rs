@@ -379,7 +379,7 @@ unsafe extern "system" fn window_proc(
 }
 
 fn load_icon() -> Result<Icon> {
-    let bytes = include_bytes!("../../static/icons/skilvella.ico");
+    let bytes = skilvella::APP_ICON_ICO;
     // ICOのディレクトリから小アイコンの表示寸法に最も近い画像を選ぶ。
     let count = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
     // システムメトリックの取得はポインターを参照しない。

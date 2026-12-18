@@ -11,6 +11,10 @@ pub mod web;
 use library::Library;
 use std::sync::Arc;
 
+/// アプリのアイコン（ICO）。Webのfaviconとデスクトップのトレイが同じ実体を参照し、
+/// 実行ファイルに同じバイト列を2部埋め込まないよう、ここで1回だけ取り込む。
+pub static APP_ICON_ICO: &[u8] = include_bytes!("../static/icons/skilvella.ico");
+
 /// SHA-256のダイジェスト（バイト列）を小文字16進文字列へ変換する共通関数。
 ///
 /// - スキルID・リビジョン（SQLiteに保存済み）、MCPの継続用リビジョン、更新物の
