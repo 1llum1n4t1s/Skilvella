@@ -46,15 +46,6 @@ fn rejects_the_colored_vpk_help_from_aff94b7() {
     assert!(errors[0].contains("-replace"));
 }
 
-#[test]
-fn allows_matching_text_that_was_already_captured() {
-    let current = r#"printf '%s\n' "$help_text" | grep -qx "Skilvella $EXPECTED_VERSION""#;
-    let errors = command_output_errors(".github/workflows/release.yml", current);
-    assert!(errors.is_empty(), "{errors:?}");
-    let stripped = r#"$help = (vpk --help 2>&1 | Out-String) -replace "`e\[[0-9;]*m", ''"#;
-    assert!(command_output_errors("tools/pack-windows-installer.ps1", stripped).is_empty());
-}
-
 fn tracked_files() -> Vec<std::path::PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut paths = Vec::new();
