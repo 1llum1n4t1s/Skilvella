@@ -167,7 +167,7 @@ pub fn format(key: &str, values: &[(&str, &str)]) -> String {
     expand(text(key), values)
 }
 
-fn expand(mut rest: &str, values: &[(&str, &str)]) -> String {
+pub(crate) fn expand(mut rest: &str, values: &[(&str, &str)]) -> String {
     let mut result = String::with_capacity(rest.len());
     while let Some((prefix, token)) = rest.split_once('{') {
         let Some((name, suffix)) = token.split_once('}') else {

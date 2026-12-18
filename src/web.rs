@@ -322,15 +322,11 @@ async fn set_codex_enabled(
         Err(e) => failure(locale, e),
     }
 }
-#[derive(Deserialize)]
-struct OverwriteEntriesForm {
-    csrf: String,
-}
 /// 全スキルの入口を強制上書きする（設定画面のボタンからの手動操作だけ）。
 async fn overwrite_entries(
     Extension(locale): Extension<Locale>,
     State(state): State<AppState>,
-    Form(form): Form<OverwriteEntriesForm>,
+    Form(form): Form<Token>,
 ) -> Response {
     if let Some(response) = csrf_error(locale, &state, &form.csrf) {
         return response;
@@ -385,6 +381,13 @@ fn codex_mode(mode: &str) -> Option<CodexSkillPolicy> {
     CODEX_MODES
         .iter()
         .find_map(|(name, policy)| (*name == mode).then(|| policy.clone()))
+}
+/// `codex_mode` の逆引き。表示する選択済みの値を `CODEX_MODES` から求める。
+fn policy_mode_name(policy: &CodexSkillPolicy) -> &'static str {
+    CODEX_MODES
+        .iter()
+        .find_map(|(name, value)| (policy == value).then_some(*name))
+        .unwrap_or_default()
 }
 async fn set_codex_policy(
     Extension(locale): Extension<Locale>,
@@ -477,16 +480,7 @@ async fn set_codex_policy(
                 Err(e) => failure(locale, e),
             }
         }
-        // 一覧から送った（検索条件を持つ）場合は、同じ一覧の同じ行へ戻す。
-        Ok(_) if !selection.repository_source.is_empty() || !query.status.is_empty() => {
-            Redirect::to(&format!(
-                "{}&message=codex-saved#skill-{}",
-                repository_page_url(&selection, &query),
-                encoded(&id),
-            ))
-            .into_response()
-        }
-        Ok(_) => redirect(&format!("/skills/{}", encoded(&id)), "codex-saved"),
+        Ok(_) => saved_redirect(&selection, &query, &id, "codex-saved", "codex-saved"),
         Err(e) => failure(locale, e),
     }
 }
@@ -537,14 +531,17 @@ async fn set_published(
         _ => return error(locale, StatusCode::BAD_REQUEST, "公開状態が不正です。"),
     };
     let key = id.clone();
-    let result = state
-        .run_mut(move |lib| {
-            lib.set_published(&key, published)?;
-            lib.sync_summary()
-        })
+    // `run_mut` は閉包の後で同期を行うため、同期状態は保存の後に読み直す。
+    let saved = state
+        .run_mut(move |lib| lib.set_published(&key, published))
         .await;
+    let result = match saved {
+        Ok(()) if json => state.run(|lib| lib.sync_summary()).await.map(Some),
+        Ok(()) => Ok(None),
+        Err(e) => Err(e),
+    };
     match result {
-        Ok(sync) if json => axum::Json(serde_json::json!({
+        Ok(Some(sync)) => axum::Json(serde_json::json!({
             "published": published,
             "enabled": sync.enabled,
             "last_error": sync.last_error,
@@ -552,19 +549,30 @@ async fn set_published(
         .into_response(),
         Err(e) if json => (
             StatusCode::BAD_REQUEST,
-            axum::Json(serde_json::json!({"error": format!("{e:#}")})),
+            axum::Json(serde_json::json!({"error": error_detail(locale, &e)})),
         )
             .into_response(),
-        Ok(_) if !selection.repository_source.is_empty() || !query.status.is_empty() => {
-            Redirect::to(&format!(
-                "{}&message=skills-updated#skill-{}",
-                repository_page_url(&selection, &query),
-                encoded(&id),
-            ))
-            .into_response()
-        }
-        Ok(_) => redirect(&format!("/skills/{}", encoded(&id)), "metadata-saved"),
+        Ok(None) => saved_redirect(&selection, &query, &id, "skills-updated", "metadata-saved"),
         Err(e) => failure(locale, e),
+    }
+}
+/// 一覧から送った（検索条件を持つ）場合は同じ一覧の同じ行へ、そうでなければ詳細画面へ戻す。
+fn saved_redirect(
+    selection: &RepositorySelection,
+    query: &SearchQuery,
+    id: &str,
+    list_message: &str,
+    detail_message: &str,
+) -> Response {
+    if !selection.repository_source.is_empty() || !query.status.is_empty() {
+        Redirect::to(&format!(
+            "{}&message={list_message}#skill-{}",
+            repository_page_url(selection, query),
+            encoded(id),
+        ))
+        .into_response()
+    } else {
+        redirect(&format!("/skills/{}", encoded(id)), detail_message)
     }
 }
 async fn check_update(
@@ -753,20 +761,23 @@ fn failure(locale: Locale, e: anyhow::Error) -> Response {
     )
 }
 fn with_detail(locale: Locale, key: &str, error: anyhow::Error) -> String {
+    let detail = error_detail(locale, &error);
+    locale.format(key, &[("detail", detail.as_str())])
+}
+/// 画面とJSONで共通の、利用者向けの失敗理由。
+fn error_detail(locale: Locale, error: &anyhow::Error) -> String {
     // 対象のスキルがない場合は、内部の英語文言（DBの「Query returned no rows」）を出さない。
-    let detail = if is_skill_not_found(&error) {
+    if is_skill_not_found(error) {
         locale
             .text("このスキルは見つかりません。再スキャンでIDが変わったか、フォルダーが外された可能性があります。")
             .to_owned()
-    } else if is_source_not_found(&error) {
+    } else if is_source_not_found(error) {
         locale.text(SOURCE_NOT_FOUND).to_owned()
     } else {
         let detail = format!("{error:#}");
         // ライブラリが返す定型文は辞書に訳がある。辞書にない技術的な詳細は原文のまま入れる。
         locale.text(&detail).to_owned()
-    };
-    let detail = detail.as_str();
-    locale.format(key, &[("detail", detail)])
+    }
 }
 fn encoded(s: &str) -> String {
     let mut result = String::with_capacity(s.len());
@@ -930,10 +941,7 @@ impl IndexPage {
         let Some(Some(policy)) = self.policies.get(id) else {
             return "";
         };
-        CODEX_MODES
-            .iter()
-            .find_map(|(name, value)| (policy == value).then_some(*name))
-            .unwrap_or_default()
+        policy_mode_name(policy)
     }
     fn group_value(&self, group: &RepositoryGroup) -> String {
         serde_json::json!({"repository_source": group.source, "repository": group.repository})
@@ -1852,6 +1860,9 @@ impl DetailPage {
     fn error_line(&self, error: &str) -> Option<usize> {
         crate::library::yaml_error_line(error)
     }
+    fn policy_mode(&self) -> &'static str {
+        policy_mode_name(&self.detail.codex_policy)
+    }
     /// 履歴の理由IDを表示名にする。未知の値は保存された文字列をそのまま表示する。
     fn history_reason<'a>(&self, reason: &'a str) -> &'a str {
         match reason {
@@ -2261,14 +2272,7 @@ async fn asset(Path(name): Path<String>) -> Response {
         "icon-512.png" => ("image/png", include_bytes!("../static/icons/icon-512.png")),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
-    (
-        [
-            (header::CONTENT_TYPE, mime),
-            (header::CACHE_CONTROL, "public, max-age=3600"),
-        ],
-        body,
-    )
-        .into_response()
+    ([(header::CONTENT_TYPE, mime)], body).into_response()
 }
 async fn favicon() -> Response {
     (

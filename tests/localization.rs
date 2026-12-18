@@ -337,6 +337,49 @@ async fn missing_skill_page_shows_user_facing_message_with_404() {
     }
 }
 
+/// 一覧のラジオ（JSON）で存在しないスキルの公開状態を切り替えても、内部の英語文言ではなく
+/// HTML経路の失敗画面と同じ利用者向けの文言を `error` に返す。
+#[tokio::test]
+async fn publication_switch_json_error_hides_internal_text_for_missing_skill() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(".work/test-http")
+        .join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(root.join("skills")).unwrap();
+    let library = Library::open(&root.join("data")).unwrap();
+    library.add_source("local", &root.join("skills")).unwrap();
+    let state = AppState::new(library);
+    let server = common::HttpServer::start(state.clone()).await;
+    for (language, message) in [
+        (
+            "ja",
+            "このスキルは見つかりません。再スキャンでIDが変わったか、フォルダーが外された可能性があります。",
+        ),
+        (
+            "en",
+            "This skill was not found. Its ID may have changed after a rescan, or its folder may have been removed.",
+        ),
+    ] {
+        for published in ["true", "false"] {
+            let response = common::form_post(
+                &Client::new(),
+                format!("{}/skills/no-such-id/published", server.base),
+            )
+            .header(header::ACCEPT_LANGUAGE, language)
+            .header(header::ACCEPT, "application/json")
+            .body(format!("csrf={}&published={published}", state.csrf))
+            .send()
+            .await
+            .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{language}");
+            let body: serde_json::Value = response.json().await.unwrap();
+            let error = body["error"].as_str().unwrap();
+            assert_eq!(error, message, "{language} {published}");
+            assert!(!error.contains("Query returned no rows"), "{language}");
+            assert!(!error.contains("Skill not found"), "{language}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn language_cookie_requires_csrf_and_is_scoped_to_the_port() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))

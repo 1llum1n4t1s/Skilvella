@@ -236,24 +236,7 @@ impl Locale {
 
     pub(super) fn format(&self, key: &str, values: &[(&str, &str)]) -> String {
         // 利用者の入力値にプレースホルダーがあっても、再展開しない。
-        let mut rest = self.text(key);
-        let mut result = String::with_capacity(rest.len());
-        while let Some((prefix, token)) = rest.split_once('{') {
-            let Some((name, suffix)) = token.split_once('}') else {
-                break;
-            };
-            result.push_str(prefix);
-            if let Some((_, value)) = values.iter().find(|(field, _)| *field == name) {
-                result.push_str(value);
-            } else {
-                result.push('{');
-                result.push_str(name);
-                result.push('}');
-            }
-            rest = suffix;
-        }
-        result.push_str(rest);
-        result
+        crate::locale::expand(self.text(key), values)
     }
 
     pub(super) fn client_messages(&self) -> &str {

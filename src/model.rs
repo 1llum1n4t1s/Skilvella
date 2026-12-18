@@ -150,6 +150,17 @@ pub struct SkillSummary {
     pub updated_at: String,
 }
 
+impl SkillSummary {
+    /// 画面に出す名前。`name` が空なら `relative_path` を使う。
+    pub fn label(&self) -> &str {
+        if self.name.is_empty() {
+            &self.relative_path
+        } else {
+            &self.name
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct HistoryEntry {
     pub id: i64,

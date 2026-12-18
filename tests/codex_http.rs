@@ -623,6 +623,19 @@ async fn codex_forms_validate_requests_and_preserve_modes() {
                     .contains("allow_implicit_invocation: false")
             );
             fs::write(&unknown_file, "User-owned file").unwrap();
+            // 一覧の公開ラジオ（JSON）も、同期の後に読み直した状態を返す。ここで初めて同期が
+            // 失敗するので、同期前の古い値（空）を返していれば last_error が空になる。
+            let response = common::form_post(&client, format!("{base}/skills/{id}/published"))
+                .header("accept", "application/json")
+                .body(format!("csrf={token}&published=true"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let sync: serde_json::Value = response.json().await.unwrap();
+            assert_eq!(sync["published"], true);
+            let last_error = sync["last_error"].as_str().unwrap();
+            assert!(last_error.starts_with("Codex: "), "{last_error}");
             let response = common::form_post(&client, &policy_url)
                 .header("accept", "application/json")
                 .body(format!("csrf={token}&mode=automatic"))

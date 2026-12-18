@@ -833,6 +833,8 @@ async fn directory_settings_forms_and_icons_work_over_http() {
         .await
         .unwrap();
     assert_eq!(png.headers()["content-type"], "image/png");
+    // 資産の応答も、境界の層が付ける no-store のまま変わらない。
+    assert_eq!(png.headers()["cache-control"], "no-store");
     let bytes = png.bytes().await.unwrap();
     assert_eq!(&bytes[16..24], &[0, 0, 0, 32, 0, 0, 0, 32]);
     assert_eq!(
