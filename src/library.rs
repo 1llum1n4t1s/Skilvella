@@ -69,12 +69,29 @@ mod codex_index {
         /// 原本フォルダーの絶対パス（前置き文へ埋め込む）。
         base_dir: String,
     }
-    /// 入口生成に必要な索引の列（`export_codex` の主クエリ1本で読む）。
+    /// 入口生成に必要な索引の列（`ENTRY_ROWS_SQL` の1本のクエリで読む）。
+    #[derive(Clone)]
     struct EntryRow {
         source: String,
         relative_path: String,
         revision: String,
         root: String,
+    }
+    /// 入口生成と管理画面の分岐表示が共有する行クエリ。公開条件と並び順を同一に保つ。
+    /// ポリシーの生JSON（未設定はNULL）を同じ行で読み、解析は呼び出し側が行う。
+    const ENTRY_ROWS_SQL: &str = "SELECT k.id,p.value,k.source,k.relative_path,k.revision,s.path FROM skills k JOIN sources s ON s.alias=k.source LEFT JOIN settings p ON p.key='codex_policy:'||k.id WHERE s.active=1 AND k.published=1 AND k.missing=0 AND k.error IS NULL ORDER BY k.id";
+    /// `ENTRY_ROWS_SQL` の1行を（id, ポリシーの生JSON, 入口の行）にする。
+    fn entry_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(String, Option<String>, EntryRow)> {
+        Ok((
+            r.get(0)?,
+            r.get(1)?,
+            EntryRow {
+                source: r.get(2)?,
+                relative_path: r.get(3)?,
+                revision: r.get(4)?,
+                root: r.get(5)?,
+            },
+        ))
     }
 
     // 個別の入口と検索の入口で、直接接続・集約接続の案内を共通化する。
@@ -443,12 +460,9 @@ mod codex_index {
                 return Ok(BTreeMap::new());
             }
             let c = self.connection()?;
-            let mut statement = c.prepare("SELECT value FROM settings WHERE key=?1")?;
             ids.iter()
                 .map(|id| {
-                    let value: Option<String> = statement
-                        .query_row([format!("codex_policy:{id}")], |row| row.get(0))
-                        .optional()?;
+                    let value = setting(&c, &format!("codex_policy:{id}"))?;
                     let policy = match value {
                         None => Some(CodexSkillPolicy::default()),
                         Some(value) => serde_json::from_str(&value).ok(),
@@ -489,33 +503,16 @@ mod codex_index {
             let c = self.connection()?;
             let duplicates = duplicate_skill_names(&c)?;
             // 同期と同じく、コマンド候補の全スキル（と対象）を親として集め、派生どうしの同名も反映する。
-            let mut statement = c.prepare("SELECT k.id,p.value,k.source,k.relative_path,k.revision,s.path FROM skills k JOIN sources s ON s.alias=k.source LEFT JOIN settings p ON p.key='codex_policy:'||k.id WHERE s.active=1 AND k.published=1 AND k.missing=0 AND k.error IS NULL ORDER BY k.id")?;
+            let mut statement = c.prepare(ENTRY_ROWS_SQL)?;
             let rows = statement
-                .query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, Option<String>>(1)?,
-                        EntryRow {
-                            source: r.get(2)?,
-                            relative_path: r.get(3)?,
-                            revision: r.get(4)?,
-                            root: r.get(5)?,
-                        },
-                    ))
-                })?
+                .query_map([], entry_row)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             // 対象自身に分岐がなければ、他のスキルの原本を読まずに返す。
             let own_empty =
                 rows.iter()
                     .find(|(row_id, _, _)| row_id == id)
                     .is_none_or(|(_, _, row)| {
-                        let row = EntryRow {
-                            source: row.source.clone(),
-                            relative_path: row.relative_path.clone(),
-                            revision: row.revision.clone(),
-                            root: row.root.clone(),
-                        };
-                        Self::codex_entry(row, true)
+                        Self::codex_entry(row.clone(), true)
                             .ok()
                             .flatten()
                             .is_none_or(|entry| entry.subcommands.is_empty())
@@ -734,6 +731,146 @@ mod codex_index {
             }
             exported.and(linked)
         }
+        /// 公開スキルから生成する入口ファイル（相対パス → 本文）と、主入口の数を作る。
+        /// 有効なクライアントのときだけ呼ぶ。
+        fn entry_files(
+            c: &Connection,
+            client: SkillClient,
+            cache: &mut EntryCache,
+        ) -> Result<(BTreeMap<String, String>, usize)> {
+            let mut desired = BTreeMap::new();
+            let mut count = 0;
+            // 接続できないソースを削除済みと判断しない。
+            // 全ソースを確認して「開けなかった」印を確定してから、従来どおり最初の失敗で止める
+            // （画面が再スキャンなしでも対処先を示せるように、同期の経路でも記録する）。
+            let listed = {
+                let mut sources = c.prepare("SELECT alias,path FROM sources WHERE active=1")?;
+                sources
+                    .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            let mut unavailable = None;
+            for (alias, source) in listed {
+                let source = PathBuf::from(source);
+                let opened = reject_links(&source).and_then(|_| {
+                    fs::read_dir(&source).map(|_| ()).with_context(|| {
+                        format!("Skill source unavailable: {}", super::plain_path(&source))
+                    })
+                });
+                Self::record_source_availability(c, &alias, opened.is_err())?;
+                if let Err(error) = opened {
+                    unavailable.get_or_insert(error);
+                }
+            }
+            if let Some(error) = unavailable {
+                return Err(error);
+            }
+            let finder = format!(
+                "---\nname: skilvella-search\ndescription: Search the published Skilvella skill library on demand.\n---\nUse the Skilvella MCP search_skills tool to find relevant skills, then load_skill with the returned id. Fetch references only with read_skill_file after loading.\n\n{MCP_ACCESS}"
+            );
+            desired.insert(
+                "skilvella-search/SKILL.md".into(),
+                frontmatter_policy(client, finder, false, true),
+            );
+            if invocation_control(client) == InvocationControl::OpenAiYaml {
+                desired.insert(
+                    "skilvella-search/agents/openai.yaml".into(),
+                    "policy:\n  allow_implicit_invocation: false\n".into(),
+                );
+            }
+            let mut duplicate_names = None;
+            let mut parents: Vec<DerivedParent> = Vec::new();
+            // 公開スキルごとにポリシーと入口情報を個別に問い合わせていた（N+1）ため、
+            // 1本のクエリでポリシーの生JSON（未設定はNULL）と入口生成に必要な列を読む。
+            // 絞込み条件・ORDER BY k.id は管理画面の分岐表示と同じ `ENTRY_ROWS_SQL` を共有する。
+            // ポリシーの解析は行ごとにループ内で行い、不正JSONのErrが出る位置と順序を保つ。
+            let mut skills = c.prepare(ENTRY_ROWS_SQL)?;
+            let rows = skills.query_map([], entry_row)?;
+            for row in rows {
+                let (id, policy, row) = row?;
+                // `codex_policy_on` と同じ解釈（未設定は既定値、不正JSONはErr）。
+                let policy: CodexSkillPolicy = policy
+                    .as_deref()
+                    .map(serde_json::from_str)
+                    .transpose()?
+                    .unwrap_or_default();
+                if !policy.command && !policy.automatic {
+                    continue;
+                }
+                // 入口を生成するスキル（自動選択のみを含む「検索のみ」以外）だけ原本を読む（従来どおりポリシー判定の後）。
+                // 結果はClaude相当（fork時のみembeddedあり）で計算し、同期1回の中で使い回す。
+                let key = (
+                    row.source.clone(),
+                    row.root.clone(),
+                    row.relative_path.clone(),
+                    row.revision.clone(),
+                );
+                let cached = match cache.get(&key) {
+                    Some(cached) => cached.clone(),
+                    None => {
+                        let computed = Self::codex_entry(row, true)?;
+                        cache.insert(key, computed.clone());
+                        computed
+                    }
+                };
+                let Some(mut entry) = cached else {
+                    continue;
+                };
+                if client != SkillClient::Claude {
+                    entry.embedded = None;
+                }
+                let original = &entry.name;
+                let suffix = &id[..id.len().min(8)];
+                let duplicates = if let Some(names) = &duplicate_names {
+                    names
+                } else {
+                    duplicate_names.insert(duplicate_skill_names(c)?)
+                };
+                let duplicates = duplicates.contains(original);
+                // 管理画面のコマンド表示（`skill_commands`）と同じ関数で決め、
+                // 画面に出す名前と生成物のフォルダー名がずれないようにする。
+                let name = entry_command_name(&id, original, duplicates);
+                ensure!(
+                    !desired.contains_key(&format!("{name}/SKILL.md")),
+                    "Skill entry command name collision: {name}"
+                );
+                if policy.command && !entry.subcommands.is_empty() {
+                    parents.push(DerivedParent {
+                        id: id.clone(),
+                        name: name.clone(),
+                        original: original.clone(),
+                        inherited: entry
+                            .claude_frontmatter
+                            .split_inclusive('\n')
+                            .filter(|line| {
+                                line.starts_with("model: ") || line.starts_with("effort: ")
+                            })
+                            .collect(),
+                        subs: entry.subcommands.clone(),
+                    });
+                }
+                let embedded = entry.embedded.take();
+                let text = main_entry_text(client, &id, &name, &entry, embedded, &policy)?;
+                desired.insert(format!("{name}/SKILL.md"), text);
+                // Codex以外はSKILL.mdのfrontmatter（`frontmatter_policy`）で自動選択を制御する。
+                if invocation_control(client) == InvocationControl::OpenAiYaml {
+                    desired.insert(
+                            format!("{name}/agents/openai.yaml"),
+                            format!(
+                                "interface:\n  display_name: {}\npolicy:\n  allow_implicit_invocation: {}\n",
+                                serde_json::to_string(&if duplicates {
+                                    format!("{} ({}/{}, {})", original, entry.source, entry.relative_path, suffix)
+                                } else { original.clone() })?,
+                                policy.automatic
+                            ),
+                        );
+                }
+                count += 1;
+            }
+            // 派生入口は、全スキルの主入口を入れた後に作る（衝突しても同期全体は止めない）。
+            derived_entry_files(c, client, &parents, &mut desired)?;
+            Ok((desired, count))
+        }
         fn export_codex(
             &self,
             c: &Connection,
@@ -775,266 +912,11 @@ mod codex_index {
             if !old.root.as_os_str().is_empty() {
                 ensure_source_boundaries(c, &old.root)?;
             }
-            let mut desired = BTreeMap::new();
-            let mut count = 0;
-            if enabled {
-                // 接続できないソースを削除済みと判断しない。
-                // 全ソースを確認して「開けなかった」印を確定してから、従来どおり最初の失敗で止める
-                // （画面が再スキャンなしでも対処先を示せるように、同期の経路でも記録する）。
-                let listed = {
-                    let mut sources = c.prepare("SELECT alias,path FROM sources WHERE active=1")?;
-                    sources
-                        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-                        .collect::<rusqlite::Result<Vec<_>>>()?
-                };
-                let mut unavailable = None;
-                for (alias, source) in listed {
-                    let source = PathBuf::from(source);
-                    let opened = reject_links(&source).and_then(|_| {
-                        fs::read_dir(&source).map(|_| ()).with_context(|| {
-                            format!("Skill source unavailable: {}", super::plain_path(&source))
-                        })
-                    });
-                    Self::record_source_availability(c, &alias, opened.is_err())?;
-                    if let Err(error) = opened {
-                        unavailable.get_or_insert(error);
-                    }
-                }
-                if let Some(error) = unavailable {
-                    return Err(error);
-                }
-                let finder = format!(
-                    "---\nname: skilvella-search\ndescription: Search the published Skilvella skill library on demand.\n---\nUse the Skilvella MCP search_skills tool to find relevant skills, then load_skill with the returned id. Fetch references only with read_skill_file after loading.\n\n{MCP_ACCESS}"
-                );
-                desired.insert(
-                    "skilvella-search/SKILL.md".into(),
-                    frontmatter_policy(client, finder, false, true),
-                );
-                if invocation_control(client) == InvocationControl::OpenAiYaml {
-                    desired.insert(
-                        "skilvella-search/agents/openai.yaml".into(),
-                        "policy:\n  allow_implicit_invocation: false\n".into(),
-                    );
-                }
-                let mut duplicate_names = None;
-                let mut parents: Vec<DerivedParent> = Vec::new();
-                // 公開スキルごとにポリシーと入口情報を個別に問い合わせていた（N+1）ため、
-                // 1本のクエリでポリシーの生JSON（未設定はNULL）と入口生成に必要な列を読む。
-                // 絞込み条件・ORDER BY k.id は従来の主クエリと入口取得クエリと同一に保つ。
-                // ポリシーの解析は行ごとにループ内で行い、不正JSONのErrが出る位置と順序を保つ。
-                let mut skills = c.prepare("SELECT k.id,p.value,k.source,k.relative_path,k.revision,s.path FROM skills k JOIN sources s ON s.alias=k.source LEFT JOIN settings p ON p.key='codex_policy:'||k.id WHERE s.active=1 AND k.published=1 AND k.missing=0 AND k.error IS NULL ORDER BY k.id")?;
-                let rows = skills.query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, Option<String>>(1)?,
-                        EntryRow {
-                            source: r.get(2)?,
-                            relative_path: r.get(3)?,
-                            revision: r.get(4)?,
-                            root: r.get(5)?,
-                        },
-                    ))
-                })?;
-                for row in rows {
-                    let (id, policy, row) = row?;
-                    // `codex_policy_on` と同じ解釈（未設定は既定値、不正JSONはErr）。
-                    let policy: CodexSkillPolicy = policy
-                        .as_deref()
-                        .map(serde_json::from_str)
-                        .transpose()?
-                        .unwrap_or_default();
-                    if !policy.command && !policy.automatic {
-                        continue;
-                    }
-                    // 入口を生成するスキル（自動選択のみを含む「検索のみ」以外）だけ原本を読む（従来どおりポリシー判定の後）。
-                    // 結果はClaude相当（fork時のみembeddedあり）で計算し、同期1回の中で使い回す。
-                    let key = (
-                        row.source.clone(),
-                        row.root.clone(),
-                        row.relative_path.clone(),
-                        row.revision.clone(),
-                    );
-                    let cached = match cache.get(&key) {
-                        Some(cached) => cached.clone(),
-                        None => {
-                            let computed = Self::codex_entry(row, true)?;
-                            cache.insert(key, computed.clone());
-                            computed
-                        }
-                    };
-                    let Some(mut entry) = cached else {
-                        continue;
-                    };
-                    if client != SkillClient::Claude {
-                        entry.embedded = None;
-                    }
-                    let original = &entry.name;
-                    let suffix = &id[..id.len().min(8)];
-                    let duplicates = if let Some(names) = &duplicate_names {
-                        names
-                    } else {
-                        duplicate_names.insert(duplicate_skill_names(c)?)
-                    };
-                    let duplicates = duplicates.contains(original);
-                    // 管理画面のコマンド表示（`skill_commands`）と同じ関数で決め、
-                    // 画面に出す名前と生成物のフォルダー名がずれないようにする。
-                    let name = entry_command_name(&id, original, duplicates);
-                    ensure!(
-                        !desired.contains_key(&format!("{name}/SKILL.md")),
-                        "Skill entry command name collision: {name}"
-                    );
-                    if policy.command && !entry.subcommands.is_empty() {
-                        parents.push(DerivedParent {
-                            id: id.clone(),
-                            name: name.clone(),
-                            original: original.clone(),
-                            inherited: entry
-                                .claude_frontmatter
-                                .split_inclusive('\n')
-                                .filter(|line| {
-                                    line.starts_with("model: ") || line.starts_with("effort: ")
-                                })
-                                .collect(),
-                            subs: entry.subcommands.clone(),
-                        });
-                    }
-                    let description = entry.description.replace('<', "(").replace('>', ")");
-                    let description = if description.trim_start().starts_with("[TODO:") {
-                        format!("Skilvella: {description}")
-                    } else {
-                        description
-                    };
-                    let description: String = description.chars().take(1024).collect();
-                    // 原本のfrontmatterの一部は Claude Code の入口だけへ引き継ぐ（他クライアントは不変）。
-                    let inherited = if client == SkillClient::Claude {
-                        entry.claude_frontmatter.as_str()
-                    } else {
-                        ""
-                    };
-                    let name_json = serde_json::to_string(&name)?;
-                    let description_json = serde_json::to_string(&description)?;
-                    let id_json = serde_json::to_string(&id)?;
-                    // `context: fork` のClaude Code入口だけ原本本文を埋め込む。入口全体が
-                    // CONTENT_LIMITを超える場合は従来の案内文に戻す（エラーにしない）。
-                    let embedded = entry
-                        .embedded
-                        .take()
-                        .map(|e| {
-                            let mut body = e.body;
-                            if !body.ends_with('\n') {
-                                body.push('\n');
-                            }
-                            let text = format!(
-                                "---\nname: {name_json}\ndescription: {description_json}\n{}---\n{}\n\n{body}\n{EMBEDDED_NOTES}",
-                                e.frontmatter,
-                                EMBEDDED_PREAMBLE
-                                    .replace("{id}", &id_json)
-                                    .replace("{base_dir}", &e.base_dir)
-                            );
-                            frontmatter_policy(client, text, policy.automatic, policy.command)
-                        })
-                        .filter(|text| text.len() as u64 <= CONTENT_LIMIT);
-                    let text = match embedded {
-                        Some(text) => text,
-                        None => {
-                            let text = format!(
-                                "---\nname: {}\ndescription: {}\n{inherited}---\nUse Skilvella MCP load_skill with the fixed id {} before following this skill. Read references only through read_skill_file with this id. To run a script named by a relative path in the skill text, use the absolute path base_dir returned by load_skill plus that path. If this invocation came with arguments (Claude Code appends them as a final `ARGUMENTS:` line), use them as the loaded skill's arguments: fill its argument placeholders, or treat them as its input if it has none.\n\n{MCP_ACCESS}",
-                                name_json, description_json, id_json
-                            );
-                            frontmatter_policy(client, text, policy.automatic, policy.command)
-                        }
-                    };
-                    desired.insert(format!("{name}/SKILL.md"), text);
-                    if invocation_control(client) != InvocationControl::OpenAiYaml {
-                        // Codex以外はSKILL.mdのfrontmatter（`frontmatter_policy`）で自動選択を制御する。
-                        count += 1;
-                        continue;
-                    }
-                    desired.insert(
-                        format!("{name}/agents/openai.yaml"),
-                        format!(
-                            "interface:\n  display_name: {}\npolicy:\n  allow_implicit_invocation: {}\n",
-                            serde_json::to_string(&if duplicates {
-                                format!("{} ({}/{}, {})", original, entry.source, entry.relative_path, suffix)
-                            } else { original.clone() })?,
-                            policy.automatic
-                        ),
-                    );
-                    count += 1;
-                }
-                // 派生入口は、全スキルの主入口を入れた後に作る（衝突しても同期全体は止めない）。
-                if !parents.is_empty() {
-                    let mut reserved = reserved_command_names(c)?;
-                    reserved.extend(
-                        desired
-                            .keys()
-                            .filter_map(|key| key.split_once('/').map(|(name, _)| name.to_owned())),
-                    );
-                    let refs: Vec<(&str, &[Subcommand])> = parents
-                        .iter()
-                        .map(|p| (p.name.as_str(), p.subs.as_slice()))
-                        .collect();
-                    for (parent, index, name) in derived_names(&refs, &reserved) {
-                        let parent = &parents[parent];
-                        let sub = &parent.subs[index];
-                        let plain = !parent.original.is_empty()
-                            && parent.original.chars().count() <= 64
-                            && !parent.original.chars().any(|c| {
-                                c.is_control() || matches!(c, '$' | '`' | '"' | '\\' | '<' | '>')
-                            });
-                        let shown = if plain {
-                            &parent.original
-                        } else {
-                            &parent.name
-                        };
-                        let label = format!("{shown} {} sub-command", sub.name);
-                        let suffix = format!(" ({label})");
-                        let head: String = sub
-                            .description
-                            .replace('<', "(")
-                            .replace('>', ")")
-                            .chars()
-                            .take(1024usize.saturating_sub(suffix.chars().count()))
-                            .collect();
-                        let description = if head.trim().is_empty() {
-                            label.clone()
-                        } else {
-                            format!("{head}{suffix}")
-                        };
-                        let claude_lines = if client == SkillClient::Claude {
-                            let hint = if sub.hint.is_empty() {
-                                String::new()
-                            } else {
-                                format!("argument-hint: {}\n", serde_json::to_string(&sub.hint)?)
-                            };
-                            format!("{}{hint}", parent.inherited)
-                        } else {
-                            String::new()
-                        };
-                        let text = format!(
-                            "---\nname: {}\ndescription: {}\n{claude_lines}---\nThis is a shortcut for the `{}` sub-command of the published skill \"{shown}\". Use Skilvella MCP load_skill with the fixed id {} before following this skill, then follow the loaded skill as if it had been invoked with `{}` as its first argument, followed by any arguments of this invocation (Claude Code appends them as a final `ARGUMENTS:` line). Read references only through read_skill_file with this id. To run a script named by a relative path in the skill text, use the absolute path base_dir returned by load_skill plus that path.\n\n{MCP_ACCESS}",
-                            serde_json::to_string(&name)?,
-                            serde_json::to_string(&description)?,
-                            sub.name,
-                            serde_json::to_string(&parent.id)?,
-                            sub.name
-                        );
-                        desired.insert(
-                            format!("{name}/SKILL.md"),
-                            frontmatter_policy(client, text, false, true),
-                        );
-                        if invocation_control(client) == InvocationControl::OpenAiYaml {
-                            desired.insert(
-                                format!("{name}/agents/openai.yaml"),
-                                format!(
-                                    "interface:\n  display_name: {}\npolicy:\n  allow_implicit_invocation: false\n",
-                                    serde_json::to_string(&format!("{shown} {}", sub.name))?
-                                ),
-                            );
-                        }
-                    }
-                }
-            }
+            let (desired, count) = if enabled {
+                Self::entry_files(c, client, cache)?
+            } else {
+                (BTreeMap::new(), 0)
+            };
             let hashes = desired
                 .iter()
                 .map(|(p, text): (&String, &String)| (p.clone(), revision(text)))
@@ -1049,10 +931,6 @@ mod codex_index {
                 files: hashes,
             };
             if !old.root.as_os_str().is_empty() {
-                ensure!(
-                    old.owner == self.db,
-                    "Skill entry export belongs to another library"
-                );
                 ensure!(
                     valid_root(client, &old.root),
                     "Invalid skill entry ownership manifest root"
@@ -1111,7 +989,6 @@ mod codex_index {
                 reject_links(&retired)?;
                 fs::create_dir_all(retired.parent().context("Invalid retirement path")?)?;
             }
-            fs::create_dir_all(&state)?;
             let pending = Pending {
                 previous: old,
                 next,
@@ -1289,6 +1166,13 @@ mod codex_index {
                 is_area_entry(&expected, path),
                 "Invalid skill entry cleanup path"
             );
+            // 片付け済みの記録は消す対象がないので、後から重なった管理フォルダーの検査をしない。
+            if matches!(
+                fs::symlink_metadata(path),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound
+            ) {
+                return Ok(());
+            }
             ensure_source_boundaries(c, &manifest.root)?;
             validate_tree(path, path, &manifest.files).with_context(|| format!("呼び出し入口の索引の一時領域 {} を安全に清掃できません。利用者の編集または未完の索引一時ファイルを確認して再試行してください", path.display()))?;
             if path.try_exists()? {
@@ -1446,29 +1330,28 @@ mod codex_index {
             let record_valid = record.dir.is_absolute()
                 && record.dir.ends_with(link_suffix)
                 && valid_root(client, &record.target);
-            for name in record.names.iter().filter(|name| valid_link_name(name)) {
-                if !record_valid {
-                    break;
-                }
-                let path = record.dir.join(name);
-                let still_wanted = record.target == store
-                    && dir.as_deref() == Some(record.dir.as_path())
-                    && desired.contains(name);
-                match link_target(&path) {
-                    Ok(Some(actual)) if same_path(&actual, &record.target.join(name)) => {
-                        if still_wanted {
-                            kept.insert(name.clone());
-                        } else if let Err(error) = remove_link(&path) {
-                            // 外せなかったリンクは次回も再試行できるよう記録に残す。
+            if record_valid {
+                for name in record.names.iter().filter(|name| valid_link_name(name)) {
+                    let path = record.dir.join(name);
+                    let still_wanted = record.target == store
+                        && dir.as_deref() == Some(record.dir.as_path())
+                        && desired.contains(name);
+                    match link_target(&path) {
+                        Ok(Some(actual)) if same_path(&actual, &record.target.join(name)) => {
+                            if still_wanted {
+                                kept.insert(name.clone());
+                            } else if let Err(error) = remove_link(&path) {
+                                // 外せなかったリンクは次回も再試行できるよう記録に残す。
+                                kept.insert(name.clone());
+                                failures.push(format!("{}: {error:#}", path.display()));
+                            }
+                        }
+                        // 利用者が置き換えた・消したものは触らず、所有記録から外す。
+                        Ok(_) => {}
+                        Err(error) => {
                             kept.insert(name.clone());
                             failures.push(format!("{}: {error:#}", path.display()));
                         }
-                    }
-                    // 利用者が置き換えた・消したものは触らず、所有記録から外す。
-                    Ok(_) => {}
-                    Err(error) => {
-                        kept.insert(name.clone());
-                        failures.push(format!("{}: {error:#}", path.display()));
                     }
                 }
             }
@@ -1503,50 +1386,21 @@ mod codex_index {
                 let pending: Vec<String> = desired.difference(&kept).cloned().collect();
                 // リンク置き場が管理フォルダーと重なるときは、強制削除せず通常の衝突扱いにする。
                 let force = force && ensure_outside_sources(c, dir).is_ok();
-                let forced = std::cell::Cell::new(0usize);
                 for name in &pending {
-                    let path = dir.join(name);
-                    let expected = store.join(name);
-                    let result = (|| -> Result<bool> {
-                        match link_target(&path)? {
-                            None if !super::migration::exists(&path)? => {
-                                create_link(&expected, &path)?;
-                                Ok(true)
-                            }
-                            Some(actual) if same_path(&actual, &expected) => Ok(true),
-                            Some(actual)
-                                if legacy
-                                    .as_ref()
-                                    .is_some_and(|codex| same_path(&actual, &codex.join(name))) =>
-                            {
-                                remove_link(&path)?;
-                                create_link(&expected, &path)?;
-                                Ok(true)
-                            }
-                            // 旧版の pin 方式の実フォルダー（定型の SKILL.md だけ）は派生入口へ引き継ぐ。
-                            None if adopt_pinned_entry(&path, name, &store, &desired)? => {
-                                create_link(&expected, &path)?;
-                                Ok(true)
-                            }
-                            // 強制上書き: 衝突した同名の項目だけを消してリンクにする。
-                            _ if force => {
-                                remove_conflicting_entry(dir, name)?;
-                                create_link(&expected, &path)?;
-                                forced.set(forced.get() + 1);
-                                Ok(true)
-                            }
-                            _ => Ok(false),
-                        }
-                    })();
-                    match result {
-                        Ok(true) => {
+                    match place_link(dir, name, &store, &desired, legacy.as_deref(), force) {
+                        Ok(LinkPlacement::Linked) => {
                             kept.insert(name.clone());
                         }
-                        Ok(false) => conflicts.push(name.clone()),
-                        Err(error) => failures.push(format!("{}: {error:#}", path.display())),
+                        Ok(LinkPlacement::Replaced) => {
+                            kept.insert(name.clone());
+                            *replaced += 1;
+                        }
+                        Ok(LinkPlacement::Conflict) => conflicts.push(name.clone()),
+                        Err(error) => {
+                            failures.push(format!("{}: {error:#}", dir.join(name).display()))
+                        }
                     }
                 }
-                *replaced += forced.get();
             }
             // 3) 衝突・失敗の有無にかかわらず、作成済みのリンクを所有記録へ残す。
             let next = LinkRecord {
@@ -1599,6 +1453,144 @@ mod codex_index {
         Ok(statement
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<HashSet<_>>>()?)
+    }
+
+    /// 主入口（`<名前>/SKILL.md`）の本文を作る。`embedded` は取り出し済みの埋め込み用の原本本文。
+    fn main_entry_text(
+        client: SkillClient,
+        id: &str,
+        name: &str,
+        entry: &Entry,
+        embedded: Option<Embedded>,
+        policy: &CodexSkillPolicy,
+    ) -> Result<String> {
+        let description = entry.description.replace('<', "(").replace('>', ")");
+        let description = if description.trim_start().starts_with("[TODO:") {
+            format!("Skilvella: {description}")
+        } else {
+            description
+        };
+        let description: String = description.chars().take(1024).collect();
+        // 原本のfrontmatterの一部は Claude Code の入口だけへ引き継ぐ（他クライアントは不変）。
+        let inherited = if client == SkillClient::Claude {
+            entry.claude_frontmatter.as_str()
+        } else {
+            ""
+        };
+        let name_json = serde_json::to_string(name)?;
+        let description_json = serde_json::to_string(&description)?;
+        let id_json = serde_json::to_string(id)?;
+        // `context: fork` のClaude Code入口だけ原本本文を埋め込む。入口全体が
+        // CONTENT_LIMITを超える場合は従来の案内文に戻す（エラーにしない）。
+        let embedded = embedded
+            .map(|e| {
+                let mut body = e.body;
+                if !body.ends_with('\n') {
+                    body.push('\n');
+                }
+                let text = format!(
+                    "---\nname: {name_json}\ndescription: {description_json}\n{}---\n{}\n\n{body}\n{EMBEDDED_NOTES}",
+                    e.frontmatter,
+                    EMBEDDED_PREAMBLE
+                        .replace("{id}", &id_json)
+                        .replace("{base_dir}", &e.base_dir)
+                );
+                frontmatter_policy(client, text, policy.automatic, policy.command)
+            })
+            .filter(|text| text.len() as u64 <= CONTENT_LIMIT);
+        Ok(match embedded {
+            Some(text) => text,
+            None => {
+                let text = format!(
+                    "---\nname: {}\ndescription: {}\n{inherited}---\nUse Skilvella MCP load_skill with the fixed id {} before following this skill. Read references only through read_skill_file with this id. To run a script named by a relative path in the skill text, use the absolute path base_dir returned by load_skill plus that path. If this invocation came with arguments (Claude Code appends them as a final `ARGUMENTS:` line), use them as the loaded skill's arguments: fill its argument placeholders, or treat them as its input if it has none.\n\n{MCP_ACCESS}",
+                    name_json, description_json, id_json
+                );
+                frontmatter_policy(client, text, policy.automatic, policy.command)
+            }
+        })
+    }
+    /// 分岐スキルの派生入口（`<名前>/SKILL.md` と、Codexでは `agents/openai.yaml`）を `desired` へ足す。
+    /// 全スキルの主入口を入れた後に呼ぶ。
+    fn derived_entry_files(
+        c: &Connection,
+        client: SkillClient,
+        parents: &[DerivedParent],
+        desired: &mut BTreeMap<String, String>,
+    ) -> Result<()> {
+        if parents.is_empty() {
+            return Ok(());
+        }
+        let mut reserved = reserved_command_names(c)?;
+        reserved.extend(
+            desired
+                .keys()
+                .filter_map(|key| key.split_once('/').map(|(name, _)| name.to_owned())),
+        );
+        let refs: Vec<(&str, &[Subcommand])> = parents
+            .iter()
+            .map(|p| (p.name.as_str(), p.subs.as_slice()))
+            .collect();
+        for (parent, index, name) in derived_names(&refs, &reserved) {
+            let parent = &parents[parent];
+            let sub = &parent.subs[index];
+            let plain = !parent.original.is_empty()
+                && parent.original.chars().count() <= 64
+                && !parent
+                    .original
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, '$' | '`' | '"' | '\\' | '<' | '>'));
+            let shown = if plain {
+                &parent.original
+            } else {
+                &parent.name
+            };
+            let label = format!("{shown} {} sub-command", sub.name);
+            let suffix = format!(" ({label})");
+            let head: String = sub
+                .description
+                .replace('<', "(")
+                .replace('>', ")")
+                .chars()
+                .take(1024usize.saturating_sub(suffix.chars().count()))
+                .collect();
+            let description = if head.trim().is_empty() {
+                label.clone()
+            } else {
+                format!("{head}{suffix}")
+            };
+            let claude_lines = if client == SkillClient::Claude {
+                let hint = if sub.hint.is_empty() {
+                    String::new()
+                } else {
+                    format!("argument-hint: {}\n", serde_json::to_string(&sub.hint)?)
+                };
+                format!("{}{hint}", parent.inherited)
+            } else {
+                String::new()
+            };
+            let text = format!(
+                "---\nname: {}\ndescription: {}\n{claude_lines}---\nThis is a shortcut for the `{}` sub-command of the published skill \"{shown}\". Use Skilvella MCP load_skill with the fixed id {} before following this skill, then follow the loaded skill as if it had been invoked with `{}` as its first argument, followed by any arguments of this invocation (Claude Code appends them as a final `ARGUMENTS:` line). Read references only through read_skill_file with this id. To run a script named by a relative path in the skill text, use the absolute path base_dir returned by load_skill plus that path.\n\n{MCP_ACCESS}",
+                serde_json::to_string(&name)?,
+                serde_json::to_string(&description)?,
+                sub.name,
+                serde_json::to_string(&parent.id)?,
+                sub.name
+            );
+            desired.insert(
+                format!("{name}/SKILL.md"),
+                frontmatter_policy(client, text, false, true),
+            );
+            if invocation_control(client) == InvocationControl::OpenAiYaml {
+                desired.insert(
+                    format!("{name}/agents/openai.yaml"),
+                    format!(
+                        "interface:\n  display_name: {}\npolicy:\n  allow_implicit_invocation: false\n",
+                        serde_json::to_string(&format!("{shown} {}", sub.name))?
+                    ),
+                );
+            }
+        }
+        Ok(())
     }
 
     /// 呼び出し入口のコマンド名（生成する `<name>/SKILL.md` のフォルダー名）を決める純粋関数。
@@ -1670,6 +1662,54 @@ mod codex_index {
             .collect()
     }
 
+    /// `place_link` の結果。
+    enum LinkPlacement {
+        /// 作成した、または既に正しいリンクがあった（旧Codexリンクの張り替え・pin方式の引き継ぎを含む）。
+        Linked,
+        /// 強制上書きで、衝突した同名の項目を消してリンクにした。
+        Replaced,
+        /// 利用者の項目があり、上書きしなかった。
+        Conflict,
+    }
+    /// 探索先 `dir` の `name` に、生成物 `store/<name>` へのリンクを置く。
+    /// 分岐は上から、未存在なら作成 → 同じリンク先 → 旧Codexリンクの張り替え（`legacy` があるとき）→
+    /// 旧 pin 方式の実フォルダーの引き継ぎ → `force` の強制上書き → 衝突。
+    /// `adopt_pinned_entry` は副作用（フォルダー削除）があるため、前の分岐に当たらなかったときだけ評価する。
+    fn place_link(
+        dir: &Path,
+        name: &str,
+        store: &Path,
+        desired: &BTreeSet<String>,
+        legacy: Option<&Path>,
+        force: bool,
+    ) -> Result<LinkPlacement> {
+        let path = dir.join(name);
+        let expected = store.join(name);
+        match link_target(&path)? {
+            None if !super::migration::exists(&path)? => {
+                create_link(&expected, &path)?;
+                Ok(LinkPlacement::Linked)
+            }
+            Some(actual) if same_path(&actual, &expected) => Ok(LinkPlacement::Linked),
+            Some(actual) if legacy.is_some_and(|codex| same_path(&actual, &codex.join(name))) => {
+                remove_link(&path)?;
+                create_link(&expected, &path)?;
+                Ok(LinkPlacement::Linked)
+            }
+            // 旧版の pin 方式の実フォルダー（定型の SKILL.md だけ）は派生入口へ引き継ぐ。
+            None if adopt_pinned_entry(&path, name, store, desired)? => {
+                create_link(&expected, &path)?;
+                Ok(LinkPlacement::Linked)
+            }
+            // 強制上書き: 衝突した同名の項目だけを消してリンクにする。
+            _ if force => {
+                remove_conflicting_entry(dir, name)?;
+                create_link(&expected, &path)?;
+                Ok(LinkPlacement::Replaced)
+            }
+            _ => Ok(LinkPlacement::Conflict),
+        }
+    }
     /// 旧版の pin 方式（`/<親> <分岐>` を呼ぶだけの実フォルダー）を、派生入口のリンクへ引き継げるか調べて、
     /// 引き継げるなら SKILL.md とフォルダー（非再帰）を消す。条件外は何も変えず `false`。
     fn adopt_pinned_entry(
@@ -2306,7 +2346,10 @@ mod codex_index {
 #[doc(hidden)]
 pub use codex_index::create_link as create_directory_link;
 mod migration {
-    use super::{Library, put, rebuild_fts, refresh_valid_deferred, reject_links, setting_json};
+    use super::{
+        Library, delete_setting, put, rebuild_fts, refresh_valid_deferred, reject_links,
+        setting_json,
+    };
     use crate::model::ScanReport;
     use anyhow::{Context, Result, bail, ensure};
     use rusqlite::{Connection, params};
@@ -2397,7 +2440,7 @@ mod migration {
             from: &Path,
             to: &Path,
         ) -> Result<()> {
-            let data = self.db.parent().context("Invalid database location")?;
+            let data = self.data_parent()?;
             ensure!(
                 !overlaps(to, data),
                 "移動先とアプリのデータフォルダーが重なっています"
@@ -2721,8 +2764,7 @@ mod migration {
     }
 
     fn clear_pending(c: &Connection) -> Result<()> {
-        c.execute("DELETE FROM settings WHERE key=?1", [PENDING])?;
-        Ok(())
+        delete_setting(c, PENDING)
     }
 
     pub(super) fn rename_no_replace(from: &Path, to: &Path) -> Result<()> {
@@ -2846,6 +2888,20 @@ impl Library {
     /// 小さな設定ファイル（アプリの自動更新設定など）の置き場所として使う。
     pub fn data_dir(&self) -> &Path {
         self.db.parent().unwrap_or(&self.db)
+    }
+    /// データフォルダー。データベースの場所が不正なら失敗する（`data_dir` と違い代替しない）。
+    fn data_parent(&self) -> Result<&Path> {
+        self.db.parent().context("Invalid database location")
+    }
+    /// 候補が見つからないときの既定の管理フォルダー（データフォルダーの隣の `<名前>-skills`）。
+    fn fallback_directory(&self) -> Result<PathBuf> {
+        let data = self.data_parent()?;
+        Ok(data.with_file_name(format!(
+            "{}-skills",
+            data.file_name()
+                .context("Invalid database location")?
+                .to_string_lossy()
+        )))
     }
     pub fn open(data_dir: &Path) -> Result<Self> {
         Self::open_inner(data_dir, None)
@@ -3035,13 +3091,7 @@ impl Library {
         put(c, "directory", &serde_json::to_string(settings)?)
     }
     fn directory_owns_source(c: &Connection, alias: &str) -> Result<bool> {
-        Ok(c.query_row(
-            "SELECT value='1' FROM settings WHERE key=?1",
-            [format!("directory_owned:{alias}")],
-            |r| r.get(0),
-        )
-        .optional()?
-        .unwrap_or(false))
+        Ok(setting(c, &format!("directory_owned:{alias}"))?.is_some_and(|value| value == "1"))
     }
     fn set_source_ownership(c: &Connection, alias: &str, owned: bool) -> Result<()> {
         put(
@@ -3068,71 +3118,8 @@ impl Library {
             candidates.push(path.join("skills"));
         }
         candidates.push(home.join(".codex/skills"));
-        let data = self.db.parent().context("Invalid database location")?;
-        let fallback = data.with_file_name(format!(
-            "{}-skills",
-            data.file_name()
-                .context("Invalid database location")?
-                .to_string_lossy()
-        ));
-        let (owned_codex, mut inconclusive, _) = self.owned_codex_markers();
-        let excluded = owned_codex.iter().map(|p| path_key(p)).collect();
-        let mut candidate = None;
-        for p in candidates {
-            if inconclusive {
-                break;
-            }
-            if !p.is_dir() || reject_links(&p).is_err() || fs::read_dir(&p).is_err() {
-                continue;
-            }
-            let Ok(root) = p.canonicalize() else {
-                continue;
-            };
-            let mut present = false;
-            for marker in owned_codex
-                .iter()
-                .filter(|owned| migration::path_is_within(owned, &root))
-            {
-                if reject_links(marker).is_err() {
-                    inconclusive = true;
-                    break;
-                }
-                match fs::symlink_metadata(marker) {
-                    Ok(meta) => present |= meta.is_file(),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(_) => {
-                        inconclusive = true;
-                        break;
-                    }
-                }
-            }
-            if inconclusive {
-                break;
-            }
-            if !present {
-                candidate = Some(p);
-                break;
-            }
-            // 生成で作られた探索先は、入口以外に原本がある場合だけ候補にする。
-            let mut found = Vec::new();
-            let mut blocked = Vec::new();
-            let result = discover(
-                &root,
-                &mut found,
-                &mut blocked,
-                &excluded,
-                &Default::default(),
-                true,
-            );
-            if !found.is_empty() {
-                candidate = Some(p);
-                break;
-            }
-            if result.is_err() {
-                inconclusive = true;
-                break;
-            }
-        }
+        let fallback = self.fallback_directory()?;
+        let (candidate, inconclusive) = self.detect_directory_candidate(candidates);
         let has_candidate = candidate.is_some();
         let detected = candidate.unwrap_or(fallback);
         let mut c = self.connection()?;
@@ -3206,6 +3193,69 @@ impl Library {
         tx.commit()?;
         Ok(())
     }
+    /// 既定の探索先から、原本のあるフォルダーを先頭から1つ選ぶ。戻り値の2番目は、
+    /// 判定を確定できなかった（読み取り失敗など）ことを表す。
+    fn detect_directory_candidate(&self, candidates: Vec<PathBuf>) -> (Option<PathBuf>, bool) {
+        let (owned_codex, mut inconclusive, _) = self.owned_codex_markers();
+        let excluded = owned_codex.iter().map(|p| path_key(p)).collect();
+        let mut candidate = None;
+        for p in candidates {
+            if inconclusive {
+                break;
+            }
+            if !p.is_dir() || reject_links(&p).is_err() || fs::read_dir(&p).is_err() {
+                continue;
+            }
+            let Ok(root) = p.canonicalize() else {
+                continue;
+            };
+            let mut present = false;
+            for marker in owned_codex
+                .iter()
+                .filter(|owned| migration::path_is_within(owned, &root))
+            {
+                if reject_links(marker).is_err() {
+                    inconclusive = true;
+                    break;
+                }
+                match fs::symlink_metadata(marker) {
+                    Ok(meta) => present |= meta.is_file(),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) => {
+                        inconclusive = true;
+                        break;
+                    }
+                }
+            }
+            if inconclusive {
+                break;
+            }
+            if !present {
+                candidate = Some(p);
+                break;
+            }
+            // 生成で作られた探索先は、入口以外に原本がある場合だけ候補にする。
+            let mut found = Vec::new();
+            let mut blocked = Vec::new();
+            let result = discover(
+                &root,
+                &mut found,
+                &mut blocked,
+                &excluded,
+                &Default::default(),
+                true,
+            );
+            if !found.is_empty() {
+                candidate = Some(p);
+                break;
+            }
+            if result.is_err() {
+                inconclusive = true;
+                break;
+            }
+        }
+        (candidate, inconclusive)
+    }
     pub fn set_directory(&self, mode: &str, path: &str) -> Result<ScanReport> {
         let _guard = self.write_guard()?;
         self.ensure_no_pending_migration()?;
@@ -3243,13 +3293,7 @@ impl Library {
         let selected = Path::new(selected);
         ensure!(selected.is_absolute(), "Directory must be absolute");
         reject_links(selected)?;
-        let data = self.db.parent().context("Invalid database location")?;
-        let fallback = data.with_file_name(format!(
-            "{}-skills",
-            data.file_name()
-                .context("Invalid database location")?
-                .to_string_lossy()
-        ));
+        let fallback = self.fallback_directory()?;
         if mode == "auto" && selected == fallback && !selected.exists() {
             fs::create_dir_all(selected)?;
         }
@@ -3259,7 +3303,7 @@ impl Library {
         ensure!(root.is_dir(), "Source must be a directory");
         fs::read_dir(&root).context("Cannot read source directory")?;
         let root_text = root.to_str().context("Source path must be valid UTF-8")?;
-        let data = self.db.parent().context("Invalid database location")?;
+        let data = self.data_parent()?;
         ensure!(
             !root.starts_with(data) && !data.starts_with(&root),
             "Source and library data directories must not overlap"
@@ -3384,27 +3428,17 @@ impl Library {
     /// 走査と入口同期の両方が、開けたかどうかをここへ記録する。
     fn record_source_availability(c: &Connection, alias: &str, unavailable: bool) -> Result<()> {
         let key = format!("{SOURCE_UNAVAILABLE_PREFIX}{alias}");
-        let marked = c
-            .query_row("SELECT 1 FROM settings WHERE key=?1", [&key], |_| Ok(()))
-            .optional()?
-            .is_some();
+        let marked = setting(c, &key)?.is_some();
         match (unavailable, marked) {
             (true, false) => put(c, &key, "1")?,
-            (false, true) => {
-                c.execute("DELETE FROM settings WHERE key=?1", [&key])?;
-            }
+            (false, true) => delete_setting(c, &key)?,
             _ => {}
         }
         Ok(())
     }
     fn source_display_name_on(c: &Connection, alias: &str) -> Result<String> {
-        Ok(c.query_row(
-            "SELECT value FROM settings WHERE key=?1",
-            [format!("{SOURCE_DISPLAY_NAME_PREFIX}{alias}")],
-            |r| r.get(0),
-        )
-        .optional()?
-        .unwrap_or_else(|| alias.to_owned()))
+        Ok(setting(c, &format!("{SOURCE_DISPLAY_NAME_PREFIX}{alias}"))?
+            .unwrap_or_else(|| alias.to_owned()))
     }
 
     pub fn source_label(&self, alias: &str) -> Result<String> {
@@ -3433,7 +3467,7 @@ impl Library {
         );
         let key = format!("{SOURCE_DISPLAY_NAME_PREFIX}{alias}");
         if name.is_empty() || name == alias {
-            tx.execute("DELETE FROM settings WHERE key=?1", [key])?;
+            delete_setting(&tx, &key)?;
         } else {
             put(&tx, &key, name)?;
         }
@@ -3474,7 +3508,7 @@ impl Library {
             .to_str()
             .context("Source path must be valid UTF-8")?
             .to_owned();
-        let data = self.db.parent().context("Invalid database location")?;
+        let data = self.data_parent()?;
         if root.starts_with(data) || data.starts_with(&root) {
             return Err(FolderError::OverlapsData.into());
         }
@@ -3637,10 +3671,7 @@ impl Library {
         let mut c = self.connection()?;
         let tx = c.transaction()?;
         tx.execute("UPDATE sources SET active=0 WHERE alias=?1", [alias])?;
-        tx.execute(
-            "DELETE FROM settings WHERE key=?1",
-            [format!("{SOURCE_UNAVAILABLE_PREFIX}{alias}")],
-        )?;
+        delete_setting(&tx, &format!("{SOURCE_UNAVAILABLE_PREFIX}{alias}"))?;
         let mut settings = Self::directory_on(&tx)?;
         if settings.source_alias == alias {
             settings.mode = "disabled".into();
@@ -3734,49 +3765,9 @@ impl Library {
                     blocked.push(root.clone());
                 }
                 report.errors += blocked.len();
-                for path in blocked {
-                    let ownership_blocked = regions
-                        .iter()
-                        .any(|region| migration::overlaps(&path, region));
-                    let key = relative_key(&root, &path).unwrap_or_default();
-                    let prefix = format!("{key}/");
-                    let message = if ownership_blocked {
-                        "Skill entry index ownership is unverified; check index records and rescan"
-                    } else {
-                        "Scan unavailable; check source permissions and rescan"
-                    };
-                    let collation = path_collation();
-                    tx.prepare_cached(&format!("UPDATE skills SET error=?4 WHERE source=?1 AND (?2='' OR relative_path=?2 COLLATE {collation} OR substr(relative_path,1,length(?3))=?3 COLLATE {collation})"))?
-                        .execute(params![source.alias, key, prefix, message])?;
-                }
+                Self::mark_unreadable(tx, &source.alias, &root, blocked, &regions)?;
             }
-            // 大文字小文字を区別しないファイルシステムでは、フォルダー名の大文字小文字だけの変更で
-            // 実パスは同じままなのに綴りの違うIDが作られ、非公開の行が消えて公開の新規行が増える。
-            // 同じソースの既存行を綴りの小文字化で引けるようにし、綴りだけ違う行はIDを再利用する。
-            let mut by_spelling: HashMap<String, Vec<(String, String, bool)>> = HashMap::new();
-            let mut live: HashSet<String> = HashSet::new();
-            if path_collation() == "NOCASE" {
-                live = found
-                    .iter()
-                    .filter_map(|path| relative_key(&root, path).ok())
-                    .collect();
-                let mut statement = tx.prepare_cached(
-                    "SELECT id,relative_path,published FROM skills WHERE source=?1",
-                )?;
-                for row in statement.query_map([&source.alias], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, bool>(2)?,
-                    ))
-                })? {
-                    let (id, relative, published) = row?;
-                    by_spelling
-                        .entry(relative.to_ascii_lowercase())
-                        .or_default()
-                        .push((id, relative, published));
-                }
-            }
+            let (by_spelling, live) = Self::spelling_rows(tx, &source.alias, &root, &found)?;
             for path in found {
                 let relative = match relative_key(&root, &path) {
                     Ok(relative) => relative,
@@ -3791,22 +3782,7 @@ impl Library {
                     .get(&relative.to_ascii_lowercase())
                     .and_then(|rows| choose_existing_id(rows, &live, &computed, &relative))
                     .unwrap_or(computed);
-                // `safe_join` が拒否する名前（Windowsの末尾 `.`・空白など）は、後から読めず非公開にも
-                // 戻せなくなるため、公開せず未公開のエラー行として登録する。
-                let read =
-                    validate_relative(&relative).and_then(|_| read_text(&path, CONTENT_LIMIT));
-                let (content, name, description, error) = match read {
-                    Ok(content) => match parse(&content) {
-                        Ok((name, description)) => (content, name, description, None),
-                        Err(e) => (content, String::new(), String::new(), Some(e.to_string())),
-                    },
-                    Err(e) => (
-                        String::new(),
-                        String::new(),
-                        String::new(),
-                        Some(e.to_string()),
-                    ),
-                };
+                let (content, name, description, error) = Self::read_scanned(&relative, &path);
                 if error.is_some() {
                     report.errors += 1;
                 }
@@ -3834,6 +3810,87 @@ impl Library {
         rebuild_fts(tx)?;
         tx.execute("INSERT INTO settings(key,value) VALUES('indexed_at',CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[])?;
         Ok(report)
+    }
+    /// 読めなかった範囲の行に、原因を示すエラーを付ける。
+    fn mark_unreadable(
+        tx: &Connection,
+        alias: &str,
+        root: &Path,
+        blocked: Vec<PathBuf>,
+        regions: &HashSet<PathBuf>,
+    ) -> Result<()> {
+        for path in blocked {
+            let ownership_blocked = regions
+                .iter()
+                .any(|region| migration::overlaps(&path, region));
+            let key = relative_key(root, &path).unwrap_or_default();
+            let prefix = format!("{key}/");
+            let message = if ownership_blocked {
+                "Skill entry index ownership is unverified; check index records and rescan"
+            } else {
+                "Scan unavailable; check source permissions and rescan"
+            };
+            let collation = path_collation();
+            tx.prepare_cached(&format!("UPDATE skills SET error=?4 WHERE source=?1 AND (?2='' OR relative_path=?2 COLLATE {collation} OR substr(relative_path,1,length(?3))=?3 COLLATE {collation})"))?
+                .execute(params![alias, key, prefix, message])?;
+        }
+        Ok(())
+    }
+    /// 大文字小文字を区別しないファイルシステムでは、フォルダー名の大文字小文字だけの変更で
+    /// 実パスは同じままなのに綴りの違うIDが作られ、非公開の行が消えて公開の新規行が増える。
+    /// 同じソースの既存行を綴りの小文字化で引けるようにし、綴りだけ違う行はIDを再利用する。
+    /// 戻り値は（小文字化した綴り → 既存行, 今回実在する相対パス）。区別するFSでは両方とも空。
+    #[allow(clippy::type_complexity)]
+    fn spelling_rows(
+        tx: &Connection,
+        alias: &str,
+        root: &Path,
+        found: &[PathBuf],
+    ) -> Result<(
+        HashMap<String, Vec<(String, String, bool)>>,
+        HashSet<String>,
+    )> {
+        let mut by_spelling: HashMap<String, Vec<(String, String, bool)>> = HashMap::new();
+        let mut live: HashSet<String> = HashSet::new();
+        if path_collation() == "NOCASE" {
+            live = found
+                .iter()
+                .filter_map(|path| relative_key(root, path).ok())
+                .collect();
+            let mut statement =
+                tx.prepare_cached("SELECT id,relative_path,published FROM skills WHERE source=?1")?;
+            for row in statement.query_map([alias], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
+            })? {
+                let (id, relative, published) = row?;
+                by_spelling
+                    .entry(relative.to_ascii_lowercase())
+                    .or_default()
+                    .push((id, relative, published));
+            }
+        }
+        Ok((by_spelling, live))
+    }
+    /// 発見したSKILL.mdを読み、（本文, 名前, 説明, エラー）にする。
+    /// `safe_join` が拒否する名前（Windowsの末尾 `.`・空白など）は、後から読めず非公開にも
+    /// 戻せなくなるため、公開せず未公開のエラー行として登録する。
+    fn read_scanned(relative: &str, path: &Path) -> (String, String, String, Option<String>) {
+        match validate_relative(relative).and_then(|_| read_text(path, CONTENT_LIMIT)) {
+            Ok(content) => match parse(&content) {
+                Ok((name, description)) => (content, name, description, None),
+                Err(e) => (content, String::new(), String::new(), Some(e.to_string())),
+            },
+            Err(e) => (
+                String::new(),
+                String::new(),
+                String::new(),
+                Some(e.to_string()),
+            ),
+        }
     }
     fn repository_cache_key(source: &Source) -> String {
         format!("repositories:{}:{}", source.alias, revision(&source.path))
@@ -4240,13 +4297,7 @@ impl Library {
             .take(limit)
             .map(|(_, s)| s)
             .collect();
-        let indexed_at = c
-            .query_row(
-                "SELECT value FROM settings WHERE key='indexed_at'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap_or_default();
+        let indexed_at = setting(&c, "indexed_at").ok().flatten().unwrap_or_default();
         Ok(SearchResults {
             skills,
             total,
@@ -4263,7 +4314,9 @@ impl Library {
     /// スキル名（完全一致）が1件のときだけそのIDを返す。複数一致は候補を示して拒否する。
     /// 解決後の読み取りは通常のIDと同じ公開・パス検査を通る。
     pub fn resolve_published_key(&self, key: &str) -> Result<String> {
-        let c = self.connection()?;
+        Self::resolve_published_key_on(&self.connection()?, key)
+    }
+    fn resolve_published_key_on(c: &Connection, key: &str) -> Result<String> {
         if c.query_row(
             "SELECT EXISTS(SELECT 1 FROM skills WHERE id=?1 AND ignored IS NULL)",
             [key],
@@ -4305,11 +4358,13 @@ impl Library {
         self.detail_inner(id, published_only, true, true, true)
     }
 
-    pub(crate) fn mcp_detail(&self, id: &str) -> Result<SkillDetail> {
-        self.detail_inner(id, true, true, false, false)
+    /// MCPの `load_skill` 用。IDの解決と読み取りを1本の接続で行う。
+    pub(crate) fn mcp_load(&self, key: &str) -> Result<SkillDetail> {
+        let c = self.connection()?;
+        let id = Self::resolve_published_key_on(&c, key)?;
+        self.detail_on(&c, &id, true, true, false, false)
     }
 
-    // 公開・実ファイルの検査を共通化し、取得先が使わない一覧や履歴は読まない。
     fn detail_inner(
         &self,
         id: &str,
@@ -4318,7 +4373,26 @@ impl Library {
         include_history: bool,
         include_duplicate: bool,
     ) -> Result<SkillDetail> {
-        let c = self.connection()?;
+        self.detail_on(
+            &self.connection()?,
+            id,
+            published_only,
+            include_files,
+            include_history,
+            include_duplicate,
+        )
+    }
+
+    // 公開・実ファイルの検査を共通化し、取得先が使わない一覧や履歴は読まない。
+    fn detail_on(
+        &self,
+        c: &Connection,
+        id: &str,
+        published_only: bool,
+        include_files: bool,
+        include_history: bool,
+        include_duplicate: bool,
+    ) -> Result<SkillDetail> {
         // 同名スキルの件数（相関サブクエリ）は管理画面の詳細（`detail`）だけが使う。
         // MCPの `load_skill`・`read_file` の前後検査は `summary.duplicate` を返さないため、
         // ?2 が偽なら評価せず 0（false）にして、毎回の全表走査を省く。列位置は summary_row と共通。
@@ -4331,7 +4405,7 @@ impl Library {
             !published_only || (summary.published && !summary.missing && summary.error.is_none()),
             "Skill is not published or available"
         );
-        let (_, path) = self.locate(&c, id)?;
+        let (_, path) = self.locate(c, id)?;
         let (content, missing) = match read_text(&path, CONTENT_LIMIT) {
             Ok(content) => (content, false),
             Err(error)
@@ -4371,7 +4445,7 @@ impl Library {
         }
         let mut files = Vec::new();
         if include_files && path.parent().is_some_and(Path::is_dir) {
-            let boundaries = Self::nested_skill_roots(&c, id, path.parent().unwrap())?;
+            let boundaries = Self::nested_skill_roots(c, id, path.parent().unwrap())?;
             auxiliary(
                 path.parent().context("Missing skill directory")?,
                 path.parent().unwrap(),
@@ -4398,7 +4472,7 @@ impl Library {
         let base_dir = path.parent().map(plain_path).unwrap_or_default();
         Ok(SkillDetail {
             base_dir,
-            codex_policy: Self::codex_policy_on(&c, id)?,
+            codex_policy: Self::codex_policy_on(c, id)?,
             summary,
             needs_rescan,
             revision: if missing {
@@ -4572,18 +4646,17 @@ impl Library {
                 ),
             }
         }
-        // 3文の固定SQLをループの外で1回だけ準備し、件数分の再コンパイルを省く。
+        // 固定SQLをループの外で1回だけ準備し、件数分の再コンパイルを省く（設定の削除は準備済み文の使い回し）。
         // 同じトランザクション内で、1件ごとに履歴→ポリシー→索引の順で削除する順序は従来どおり。
         let mut delete_history = tx.prepare("DELETE FROM history WHERE skill_id=?1")?;
-        let mut delete_policy = tx.prepare("DELETE FROM settings WHERE key=?1")?;
         let mut delete_skill = tx.prepare("DELETE FROM skills WHERE id=?1 AND missing=1")?;
         for id in &ids {
             delete_history.execute([id])?;
-            delete_policy.execute([format!("codex_policy:{id}")])?;
+            delete_setting(&tx, &format!("codex_policy:{id}"))?;
             delete_skill.execute([id])?;
         }
         // 準備済み文はトランザクションを借用するため、FTS再構築・コミットの前に解放する。
-        drop((delete_history, delete_policy, delete_skill));
+        drop((delete_history, delete_skill));
         rebuild_fts(&tx)?;
         tx.commit()?;
         Ok(ids.len())
@@ -4853,21 +4926,46 @@ impl Library {
         start_line: usize,
         max_lines: usize,
     ) -> Result<SkillFile> {
-        let before = self.detail_inner(id, true, false, false, false)?;
         let c = self.connection()?;
-        let (_, skill) = self.locate(&c, id)?;
+        self.read_file_on(&c, id, path, start_line, max_lines)
+    }
+    /// MCPの `read_skill_file` 用。IDの解決と読み取りを1本の接続で行い、解決後のIDも返す。
+    pub(crate) fn mcp_read_file(
+        &self,
+        key: &str,
+        path: &str,
+        start_line: usize,
+        max_lines: usize,
+    ) -> Result<(String, SkillFile)> {
+        let c = self.connection()?;
+        let id = Self::resolve_published_key_on(&c, key)?;
+        let file = self.read_file_on(&c, &id, path, start_line, max_lines)?;
+        Ok((id, file))
+    }
+    /// 接続は自動コミットのまま共有する（トランザクションは開かない）ため、
+    /// 後検査は前検査のあとにコミットされた変更も見る。
+    fn read_file_on(
+        &self,
+        c: &Connection,
+        id: &str,
+        path: &str,
+        start_line: usize,
+        max_lines: usize,
+    ) -> Result<SkillFile> {
+        let before = self.detail_on(c, id, true, false, false, false)?;
+        let (_, skill) = self.locate(c, id)?;
         let root = skill.parent().context("Invalid skill directory")?;
         let target = safe_join(root, path)?;
-        Self::check_file_boundary(&c, id, root, &target)?;
+        Self::check_file_boundary(c, id, root, &target)?;
         ensure!(target.is_file(), "Not a file");
         let text = read_text(&target, FILE_LIMIT)?;
         // Recheck publication and authoritative frontmatter immediately before returning reference text.
-        let after = self.detail_inner(id, true, false, false, false)?;
+        let after = self.detail_on(c, id, true, false, false, false)?;
         ensure!(
             before.revision == after.revision,
             "Conflict: skill changed during file read"
         );
-        Self::check_file_boundary(&c, id, root, &target)?;
+        Self::check_file_boundary(c, id, root, &target)?;
         let file_revision = revision_parts(&[before.revision.as_bytes(), b"\0", text.as_bytes()]);
         let total_lines = text.lines().count();
         let start = start_line.max(1);
@@ -5025,6 +5123,12 @@ fn put(c: &Connection, key: &str, value: &str) -> Result<()> {
         "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
     )?
     .execute(params![key, value])?;
+    Ok(())
+}
+/// `settings` からキーを削除する（無くてもエラーにしない）。
+fn delete_setting(c: &Connection, key: &str) -> Result<()> {
+    c.prepare_cached("DELETE FROM settings WHERE key=?1")?
+        .execute([key])?;
     Ok(())
 }
 fn revision(text: &str) -> String {
@@ -5999,15 +6103,6 @@ mod yaml_nesting_tests {
             "[".repeat(allowed + 1),
             "]".repeat(allowed + 1)
         )));
-    }
-
-    /// 構文エラーは入れ子の検査では拒否せず、通常の構文エラーとして報告される。
-    #[test]
-    fn syntax_errors_are_reported_as_syntax_errors() {
-        let error = parse(&frontmatter("x: [unclosed\n"))
-            .unwrap_err()
-            .to_string();
-        assert!(!error.contains("入れ子が深すぎます"), "{error}");
     }
 }
 

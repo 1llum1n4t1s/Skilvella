@@ -1,6 +1,6 @@
 use skilvella::{
     library::{Library, create_directory_link},
-    model::{SearchQuery, SkillClient, SkillMetadata},
+    model::{CodexSkillPolicy, SearchQuery, SkillClient, SkillMetadata},
 };
 use std::{fs, path::PathBuf};
 
@@ -247,10 +247,19 @@ fn exports_every_selected_skill_beyond_the_search_page_size() {
             .skills,
     );
     assert_eq!(skills.len(), 104);
-    for skill in &skills {
-        publish(&library, &skill.id, true);
-        library.set_codex_policy(&skill.id, false, true).unwrap();
-    }
+    // 準備は同期しない一括設定で1回にまとめ、有効化の同期だけで全件を書き出す。
+    let ids: Vec<String> = skills.iter().map(|skill| skill.id.clone()).collect();
+    library
+        .bulk_settings(
+            &ids,
+            Some(true),
+            &[],
+            Some(CodexSkillPolicy {
+                automatic: false,
+                command: true,
+            }),
+        )
+        .unwrap();
     library.set_codex_enabled(true).unwrap();
     assert_eq!(library.codex_settings().unwrap().exported, 104);
     for skill in skills {
@@ -376,6 +385,30 @@ fn disconnected_sources_do_not_prevent_disabling_the_index() {
     library.set_codex_enabled(false).unwrap();
     assert!(library.codex_settings().unwrap().last_error.is_empty());
     assert!(!base.join("home/.agents/skills/skilvella").exists());
+}
+
+#[test]
+fn disabled_index_ignores_cleaned_records_when_a_source_later_covers_the_old_root() {
+    let (base, library, id) = setup();
+    publish(&library, &id, true);
+    library.set_codex_policy(&id, false, true).unwrap();
+    library.set_codex_enabled(true).unwrap();
+    library.set_codex_policy(&id, true, true).unwrap();
+    library.set_codex_enabled(false).unwrap();
+    library.sync_codex_entries().unwrap();
+    assert!(library.codex_settings().unwrap().last_error.is_empty());
+    assert_eq!(
+        fs::read_dir(base.join("home/.agents/skilvella-retired"))
+            .map(|entries| entries.count())
+            .unwrap_or(0),
+        0
+    );
+    // 片付けが済んだあとに、旧入口の親を管理フォルダーに加える。
+    library
+        .add_source("agents", &base.join("home/.agents/skills"))
+        .unwrap();
+    library.sync_codex_entries().unwrap();
+    assert!(library.codex_settings().unwrap().last_error.is_empty());
 }
 
 #[test]

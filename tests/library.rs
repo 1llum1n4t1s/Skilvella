@@ -42,9 +42,8 @@ fn unpublish_all(l: &Library) {
         }
         ids.extend(page.skills.into_iter().map(|skill| skill.id));
     }
-    for id in ids {
-        l.set_published(&id, false).unwrap();
-    }
+    // 1件ずつのトランザクションを避け、一括設定で1回にまとめる。
+    l.bulk_settings(&ids, Some(false), &[], None).unwrap();
 }
 fn id(l: &Library) -> String {
     l.search(SearchQuery::default(), false).unwrap().skills[0]
@@ -678,7 +677,49 @@ fn search_pages_preserve_score_name_id_order_and_extreme_offsets() {
         fs::create_dir_all(source.join(dir)).unwrap();
         fs::write(source.join(dir).join("SKILL.md"), skill(name, body)).unwrap();
     }
+    // タグだけが一致するスキル（名前・本文には含まない）。
+    fs::create_dir_all(source.join("t")).unwrap();
+    fs::write(source.join("t/SKILL.md"), skill("tagged", "body")).unwrap();
     library.scan().unwrap();
+    // relative_path は「<フォルダー>/SKILL.md」なので先頭のフォルダー名で識別する。
+    let dir_of = |s: &skilvella::model::SkillSummary| {
+        s.relative_path
+            .split(['/', '\\'])
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let everything = library.search(SearchQuery::default(), false).unwrap();
+    let tagged = everything
+        .skills
+        .iter()
+        .find(|s| dir_of(s) == "t")
+        .unwrap()
+        .id
+        .clone();
+    library
+        .set_metadata(
+            &tagged,
+            SkillMetadata {
+                tags: vec!["needle".into()],
+                category: String::new(),
+                published: false,
+            },
+        )
+        .unwrap();
+    // 同じ深さの同名 same（b・c）は1件だけが検索に出る（同名の採用規則）。どちらかは規則側で決まる。
+    let same = {
+        let mut same: Vec<_> = everything
+            .skills
+            .iter()
+            .filter(|s| s.name == "same")
+            .map(|s| (s.id.clone(), dir_of(s)))
+            .collect();
+        same.sort();
+        same.into_iter().map(|(_, dir)| dir).collect::<Vec<_>>()
+    };
+    assert_eq!(same.len(), 1, "{same:?}");
+    assert!(same[0] == "b" || same[0] == "c", "{same:?}");
     for q in ["", "needle"] {
         let all = library
             .search(
@@ -689,20 +730,35 @@ fn search_pages_preserve_score_name_id_order_and_extreme_offsets() {
                 false,
             )
             .unwrap();
-        let mut expected = all.skills.clone();
-        expected.sort_by(|a, b| {
-            let score = |s: &skilvella::model::SkillSummary| {
-                usize::from(!q.is_empty() && s.name.contains(q))
-            };
-            score(b)
-                .cmp(&score(a))
-                .then_with(|| a.name.cmp(&b.name))
-                .then_with(|| a.id.cmp(&b.id))
-        });
-        assert_eq!(
-            all.skills.iter().map(|s| &s.id).collect::<Vec<_>>(),
-            expected.iter().map(|s| &s.id).collect::<Vec<_>>()
-        );
+        let dirs: Vec<String> = all.skills.iter().map(dir_of).collect();
+        if q.is_empty() {
+            // 検索語なしは名前順（同名はID順）。
+            let mut by_name: Vec<_> = all
+                .skills
+                .iter()
+                .map(|s| (s.name.clone(), s.id.clone(), dir_of(s)))
+                .collect();
+            by_name.sort();
+            assert_eq!(
+                dirs,
+                by_name
+                    .into_iter()
+                    .map(|(_, _, dir)| dir)
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(all.total, 5, "{dirs:?}");
+        } else {
+            // 名前・タグの一致が本文だけの一致より前（docs/design/data-flow.md）。
+            // 名前一致とタグ一致の相対順は文書にないため、集合だけを確かめる。
+            let mut head = dirs[..2].to_vec();
+            head.sort();
+            assert_eq!(head, ["d", "t"], "{dirs:?}");
+            let mut rest = vec!["e".to_owned()];
+            rest.extend(same.iter().cloned());
+            assert_eq!(dirs[2..], rest[..], "{dirs:?}");
+            assert_eq!(all.total, 4, "{dirs:?}");
+        }
+        let expected = all.skills.clone();
         for offset in 0..=all.total {
             let page = library
                 .search(

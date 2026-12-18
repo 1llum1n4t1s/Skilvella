@@ -161,8 +161,7 @@ impl SkillServer {
         Parameters(args): Parameters<LoadArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         result(self.state.run(move |lib| {
-            let id = lib.resolve_published_key(&args.id)?;
-            let skill = lib.mcp_detail(&id)?;
+            let skill = lib.mcp_load(&args.id)?;
             let content_offset = args.content_offset.unwrap_or(0);
             let files_offset = args.files_offset.unwrap_or(0);
             let revision = hash(std::iter::once(skill.revision.as_str()).chain(skill.files.iter().map(String::as_str)));
@@ -195,8 +194,7 @@ impl SkillServer {
                 .run(move |lib| {
                     let start = args.start_line.unwrap_or(1).max(1);
                     let max_lines = args.max_lines.unwrap_or(200).clamp(1, 500);
-                    let id = lib.resolve_published_key(&args.id)?;
-                    let file = lib.read_file(&id, &args.path, start, max_lines)?;
+                    let (id, file) = lib.mcp_read_file(&args.id, &args.path, start, max_lines)?;
                     let offset = args.text_offset.unwrap_or(0);
                     check_revision(args.expected_revision.as_deref(), &file.revision, offset > 0)?;
                     let (text, end) = page(&file.text, offset)?;
