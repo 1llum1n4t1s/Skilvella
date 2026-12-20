@@ -58,6 +58,144 @@ if ($sumsText.Replace("`r`n", "`n").Trim() -cne $expectedSums) { throw "$sumsNam
     assert!(errors[0].contains("src/update.rs"));
 }
 
+/// `tools/R2Guard.Common.ps1` の判定を pwsh で実行する。pwsh は CI の3 OS に入っているため、
+/// 無い環境では skip ではなく失敗にする（検査が黙って外れるのを避ける）。
+fn run_guard(body: &str) -> Vec<String> {
+    let guard = Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/R2Guard.Common.ps1");
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'\n. '{}'\n{body}\n",
+        guard.display().to_string().replace('\'', "''")
+    );
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let file = std::env::temp_dir().join(format!(
+        "skilvella-guard-test-{}-{}.ps1",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    fs::write(&file, script).unwrap_or_else(|error| panic!("write {}: {error}", file.display()));
+    let output = std::process::Command::new("pwsh")
+        .args(["-NoProfile", "-NonInteractive", "-File"])
+        .arg(&file)
+        .output()
+        .unwrap_or_else(|error| panic!("pwsh (PowerShell 7) is required for this test: {error}"));
+    let _ = fs::remove_file(&file);
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+        output.status.success(),
+        "pwsh failed: {stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    stdout.lines().map(|line| line.trim().to_string()).collect()
+}
+
+const GUARD_CASES: &str = r#"
+function Feed([string[]]$Versions) { '{"Assets":[' + (($Versions | ForEach-Object { '{"FileName":"SkilvellaApp-' + $_ + '-full.nupkg"}' }) -join ',') + ']}' }
+function Verdict([string]$Local, [int]$Status, [string]$Remote, [switch]$AllowOlder) {
+    try { (Resolve-PublishDirection -LocalJson (Feed $Local) -RemoteStatus $Status -RemoteContent $Remote -AllowOlder:$AllowOlder).Verdict } catch { 'throw' }
+}
+"#;
+
+#[test]
+fn refuses_to_publish_an_older_version_over_the_published_one() {
+    let lines = run_guard(&format!(
+        r#"{GUARD_CASES}
+Verdict '1.3.2' 200 (Feed '1.3.4','1.3.3')
+Verdict '1.3.4' 200 (Feed '1.3.4','1.3.3')
+Verdict '1.3.5' 200 (Feed '1.3.4','1.3.3')
+Verdict '1.3.5' 404 ''
+Verdict '1.3.2' 200 (Feed '1.3.4','1.3.3') -AllowOlder
+Verdict '1.9.0' 200 (Feed '1.10.0')
+Verdict '1.10.0' 200 (Feed '1.9.0')
+"#
+    ));
+    assert_eq!(
+        lines,
+        [
+            "older", "current", "current", "first", "rollback", "older", "current"
+        ]
+    );
+}
+
+#[test]
+fn a_broken_published_manifest_stops_the_publish_instead_of_being_overwritten() {
+    let lines = run_guard(&format!(
+        r#"{GUARD_CASES}
+Verdict '1.3.5' 200 'not json'
+Verdict '1.3.5' 200 '{{"Assets":[]}}'
+Verdict '1.3.5' 200 '{{}}'
+Verdict '1.3.5' 200 '{{"Assets":[{{"FileName":"other.nupkg"}}]}}'
+Verdict '1.3.5' 500 ''
+Verdict '1.3.5' 403 '' -AllowOlder
+"#
+    ));
+    assert_eq!(lines, ["throw"; 6]);
+}
+
+#[test]
+fn a_tombstone_is_an_empty_versioned_nupkg_and_is_not_counted_as_live() {
+    let lines = run_guard(
+        r#"
+(Test-Tombstone -Key 'SkilvellaApp-1.2.0-full.nupkg' -Size 0)
+(Test-Tombstone -Key 'SkilvellaApp-1.2.0-full.nupkg' -Size 12)
+(Test-Tombstone -Key 'SkilvellaApp-1.2.0-win-Setup.exe' -Size 0)
+(Test-Tombstone -Key 'releases.win.json' -Size 0)
+(Test-Tombstone -Key 'portable/1.2.0/SHA256SUMS.txt' -Size 0)
+$objects = @(
+    [pscustomobject]@{ key = 'SkilvellaApp-1.2.0-full.nupkg'; size = 0 },
+    [pscustomobject]@{ key = 'SkilvellaApp-1.3.3-full.nupkg'; size = 100 },
+    [pscustomobject]@{ key = 'SkilvellaApp-1.2.0-win-Setup.exe'; size = 0 },
+    [pscustomobject]@{ key = 'portable/latest.json'; size = 20 }
+)
+(Select-LiveObjects -Objects $objects | ForEach-Object { $_.key }) -join ','
+"#,
+    );
+    assert_eq!(
+        lines,
+        [
+            "True",
+            "False",
+            "False",
+            "False",
+            "False",
+            "SkilvellaApp-1.3.3-full.nupkg,SkilvellaApp-1.2.0-win-Setup.exe,portable/latest.json"
+        ]
+    );
+}
+
+#[test]
+fn publish_checks_the_published_version_before_the_first_write_and_prune_skips_tombstones() {
+    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("tools");
+    let read = |name: &str| {
+        fs::read_to_string(tools.join(name)).unwrap_or_else(|error| panic!("read {name}: {error}"))
+    };
+    let publish = read("publish-windows-installer-r2.ps1");
+    let guard = publish
+        .find("Resolve-PublishDirection")
+        .expect("publish-windows-installer-r2.ps1 must check the published version");
+    let first_write = publish
+        .find("Publish-R2Object -AccountId")
+        .expect("publish-windows-installer-r2.ps1 must publish");
+    assert!(
+        guard < first_write,
+        "the version check must come before the first R2 write"
+    );
+    let prune = read("prune-r2-old-versions.ps1");
+    let live = prune
+        .find("Select-LiveObjects")
+        .expect("prune must drop tombstones");
+    let stale = prune
+        .find("$stale = [Collections")
+        .expect("prune must pick stale objects");
+    assert!(
+        live < stale,
+        "tombstones must be dropped before picking stale objects"
+    );
+    assert!(
+        prune.contains("-CacheControl 'no-store'"),
+        "tombstones must not be cached as immutable"
+    );
+}
+
 fn script_files() -> Vec<std::path::PathBuf> {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tools");
     let mut paths = Vec::new();

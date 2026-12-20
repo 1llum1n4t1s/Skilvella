@@ -15,6 +15,12 @@
 #     Fixed     = 固定名（Setup・assets.*.json・RELEASES）を置き換える。
 #     Manifest  = releases.*.json を置き、固定名のキャッシュを purge する。
 #   既定の All は手元からの一括配信（従来どおり、不変物 → 固定名 → manifest の順）。
+# - 後退防止: どの段でも、最初の書込みより前に、公開中の releases.win.json の最大版と今回の版（手元の releases.win.json の
+#   最大版）を比べる。公開中のほうが新しければ何も置かずに失敗する（旧版タグの再実行で固定名・manifest が旧版へ戻るのを防ぐ。
+#   旧版を清掃で消した後は、版付きの照合だけでは止まらないため）。同じ版の再実行は通す。公開中の manifest が無い（404）なら
+#   初回配信として進み、壊れていれば失敗する。意図したロールバックだけ -AllowOlder で許す（警告を出す）。
+#   清掃（prune-r2-old-versions.ps1）が旧版 nupkg のキーに残す 0 バイトの墓石は、この検査を持たない既存タグ向けの防御で、
+#   墓石のある版は -AllowOlder でも Immutable 段の照合で止まる（ロールバックするには、その墓石を人が消す）。
 # - 失敗は throw で知らせ、成功時は $LASTEXITCODE を 0 に戻す（GitHub Actions の pwsh は step 末尾で
 #   $LASTEXITCODE を終了コードにするため、内部のネイティブ呼び出しの値が残ると成功後に誤って失敗扱いになる）。
 # - 認証は環境変数 CLOUDFLARE_API_TOKEN（CIは Environment "release" の Secret）。無ければ
@@ -26,7 +32,9 @@ param(
     [ValidateSet('All', 'Immutable', 'Fixed', 'Manifest')]
     [string] $Stage = 'All',
     # 配信せず、置く予定のファイルと分類だけを表示する。
-    [switch] $DryRun
+    [switch] $DryRun,
+    # 公開中より古い版の配信（意図したロールバック）だけを許す。既定では、公開中の releases.win.json より古い版は何も置かずに失敗する。
+    [switch] $AllowOlder
 )
 
 $ErrorActionPreference = 'Stop'
@@ -71,6 +79,7 @@ if ($DryRun) {
     }
 } else {
     . (Join-Path $PSScriptRoot 'R2Distribution.Common.ps1')
+    . (Join-Path $PSScriptRoot 'R2Guard.Common.ps1')
     if (-not $env:CLOUDFLARE_API_TOKEN) {
         if (-not (Test-Path -LiteralPath $SecretsPath)) { throw 'CLOUDFLARE_API_TOKEN is not set and the local secrets file was not found.' }
         $secrets = Get-Content -LiteralPath $SecretsPath -Raw | ConvertFrom-Json
@@ -86,6 +95,20 @@ if ($DryRun) {
     $zoneId = $zone.result[0].id
     $bucketResponse = Invoke-RestMethod -Uri "https://api.cloudflare.com/client/v4/accounts/$AccountId/r2/buckets/$([Uri]::EscapeDataString($Bucket))" -Headers $headers -TimeoutSec 30 -MaximumRedirection 0
     if (-not $bucketResponse.success -or $bucketResponse.result.name -cne $Bucket) { throw "R2 bucket '$Bucket' was not found." }
+
+    # 後退防止（最初の書込みより前。Immutable 段でも判定する）。公開 URL の固定名は no-cache で配っている。
+    $remoteManifest = Invoke-WebRequest -Uri "$BaseUrl/releases.win.json" -Headers @{ 'Cache-Control' = 'no-cache' } -SkipHttpErrorCheck -MaximumRedirection 0 -TimeoutSec 30
+    $direction = Resolve-PublishDirection -LocalJson (Get-Content -LiteralPath (Join-Path $packagesRoot.FullName 'releases.win.json') -Raw) `
+        -RemoteStatus ([int]$remoteManifest.StatusCode) -RemoteContent ([string]$remoteManifest.Content) -AllowOlder:$AllowOlder
+    switch ($direction.Verdict) {
+        'older' { throw "the published releases.win.json is already $($direction.Published) (newer than $($direction.Local)); nothing was uploaded. Pass -AllowOlder only for an intended rollback." }
+        'rollback' {
+            $message = "publishing $($direction.Local), older than the published $($direction.Published), because -AllowOlder was specified."
+            if ($env:GITHUB_ACTIONS -eq 'true') { Write-Host "::warning::$message" } else { Write-Warning $message }
+        }
+        'first' { Write-Host "  no published releases.win.json (HTTP 404); treating this as the first publish of $($direction.Local)" }
+        default { Write-Host "  version check ok: publishing $($direction.Local), published $($direction.Published)" }
+    }
 
     foreach ($file in $ordered) {
         $immutable = Test-Immutable $file
