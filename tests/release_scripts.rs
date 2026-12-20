@@ -162,37 +162,67 @@ $objects = @(
     );
 }
 
+/// コメントを除いた PowerShell のコード（名前をコメントに書くだけで検査を通さないため）。
+fn script_code(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tools")
+        .join(name);
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {name}: {error}"));
+    text.lines()
+        .map(line_exception::code_before_comment)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn position(code: &str, needle: &str, from: usize) -> usize {
+    code[from..]
+        .find(needle)
+        .map(|index| from + index)
+        .unwrap_or_else(|| panic!("`{needle}` was not found after offset {from}"))
+}
+
 #[test]
-fn publish_checks_the_published_version_before_the_first_write_and_prune_skips_tombstones() {
-    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("tools");
-    let read = |name: &str| {
-        fs::read_to_string(tools.join(name)).unwrap_or_else(|error| panic!("read {name}: {error}"))
-    };
-    let publish = read("publish-windows-installer-r2.ps1");
-    let guard = publish
-        .find("Resolve-PublishDirection")
-        .expect("publish-windows-installer-r2.ps1 must check the published version");
-    let first_write = publish
-        .find("Publish-R2Object -AccountId")
-        .expect("publish-windows-installer-r2.ps1 must publish");
+fn publish_stops_before_the_first_write_when_the_published_version_is_newer() {
+    let publish = script_code("publish-windows-installer-r2.ps1");
+    let guard = position(&publish, "Resolve-PublishDirection", 0);
+    let first_write = position(&publish, "Publish-R2Object -AccountId", 0);
     assert!(
         guard < first_write,
         "the version check must come before the first R2 write"
     );
-    let prune = read("prune-r2-old-versions.ps1");
-    let live = prune
-        .find("Select-LiveObjects")
-        .expect("prune must drop tombstones");
-    let stale = prune
-        .find("$stale = [Collections")
-        .expect("prune must pick stale objects");
+    let older = position(&publish, "'older' {", guard);
+    let rollback = position(&publish, "'rollback' {", older);
     assert!(
-        live < stale,
-        "tombstones must be dropped before picking stale objects"
+        publish[older..rollback].contains("throw"),
+        "the older branch must throw"
     );
+}
+
+#[test]
+fn prune_ignores_tombstones_and_replaces_old_nupkgs_with_them() {
+    let prune = script_code("prune-r2-old-versions.ps1");
+    let live = position(&prune, "$live = Select-LiveObjects", 0);
+    let keys = position(&prune, "$keys = ", live);
     assert!(
-        prune.contains("-CacheControl 'no-store'"),
-        "tombstones must not be cached as immutable"
+        prune[keys..].lines().next().unwrap().contains("$live"),
+        "the existence check must read the live objects"
+    );
+    let keep = position(&prune, "function Get-KeepVersions", live);
+    assert!(
+        prune[keep..].lines().nth(2).unwrap().contains("in $live"),
+        "the version count must read the live objects"
+    );
+    let stale = position(&prune, "$stale = [Collections", keep);
+    assert!(
+        prune[stale..].lines().nth(1).unwrap().contains("in $live"),
+        "the stale pick must read the live objects"
+    );
+    let nupkg = position(&prune, "if ($isNupkg) {", stale);
+    let delete = position(&prune, "-Method Delete", nupkg);
+    let replace = position(&prune, "Publish-R2Object", nupkg);
+    assert!(
+        replace < delete && prune[replace..delete].contains("-CacheControl 'no-store'"),
+        "old nupkgs must be replaced by a no-store tombstone, not deleted"
     );
 }
 

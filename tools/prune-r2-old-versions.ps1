@@ -151,7 +151,8 @@ Write-Host ("keep Windows {0} / portable {1}; prune {2} of {3} objects ({4:N1} M
 # Windows 版の旧版 nupkg は削除せず、同じキーを 0 バイトの墓石で置き換える。旧版タグの再実行は、nupkg のキーが
 # 既にあれば内容のハッシュを照合して不一致なら失敗する（Immutable 段）。キーごと消すと新規作成として通り、固定名
 # （Setup・manifest）が旧版へ戻るため、墓石でサイズ不一致にして固定名へ進む前に止める。置き換えは1回の条件付き PUT
-# （既存の ETag を指定）で、削除と置換の間にキーが無い時間は無い。墓石は不変キャッシュにしない。
+# （Publish-R2Object が HEAD で得た ETag を if-match に使う。キーが無ければ if-none-match）で、削除と置換の間に
+# キーが無い時間は無い。墓石は不変キャッシュにしない。
 $tombstoneFile = $null
 $failed = 0
 try {
