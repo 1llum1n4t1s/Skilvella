@@ -17,7 +17,8 @@ name: Release
 #     publish     何もビルドせず、ここまでの成果物だけを R2 へ配信する。CLOUDFLARE_API_TOKEN は配信の step だけ。
 # - 配信の順序（公開物の整合を保つ）: 入力・bucket・zone の確認 → 不変物（portable/<版>/*、nupkg、版付き Setup）
 #   → 公開 URL でハッシュ照合 → 固定名（Setup・assets.win.json・RELEASES・portable の固定名3つ）
-#   → releases.win.json → portable/latest.json（最後）→ 固定名だけ purge。
+#   → releases.win.json → portable/latest.json（最後）→ 固定名だけ purge
+#   → 旧版の清掃（現行版と直前の1版だけ残す。R2 の無料枠に収めるため。失敗しても配信は成功のまま）。
 # - 更新回帰の起点: 公開中の portable/latest.json の版。無ければ（初回の移行版）::notice を出してスキップ、
 #   候補以上なら（再実行）スキップ。1.1.8 以前は GitHub しか見ないため、公開版を起点にできない。
 # - Secrets（SIGILUNE_EMAIL / SIGILUNE_TOTP_URI / CLOUDFLARE_API_TOKEN）は Environment "release" にだけ置く
@@ -463,3 +464,12 @@ jobs:
           # 3. manifest（releases.win.json）→ latest.json の順。最後に固定名だけ purge する。
           & ./tools/publish-windows-installer-r2.ps1 -PackagesDirectory $packages -Stage Manifest
           & ./tools/publish-portable-r2.ps1 -Version $env:VERSION -DistributionDirectory $portable -Stage Latest
+          # 4. 旧版の清掃（現行版と直前の1版だけ残す）。ここまでの配信が全部成功したときだけ動く。
+          #    公開中の manifest が今回の版を指していない・R2 に manifest の参照先が無いときは、スクリプトが何も消さずに止まる。
+          #    配信は済んでいるので、清掃の失敗は警告にとどめて run は成功のままにする（次の配信で再試行される）。
+          try {
+            & ./tools/prune-r2-old-versions.ps1 -ExpectedVersion $env:VERSION
+          } catch {
+            Write-Host "::warning::R2 の旧版清掃をスキップ・中断しました: $($_.Exception.Message)"
+          }
+          $global:LASTEXITCODE = 0
