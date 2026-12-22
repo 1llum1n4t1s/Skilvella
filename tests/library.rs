@@ -950,6 +950,82 @@ fn invalid_missing_and_external_edit_conflicts_do_not_expose_content() {
     );
 }
 #[test]
+fn fuzzy_search_tolerates_typos_abbreviations_and_separators_behind_exact_matches() {
+    let (_, library, source) = fixture();
+    for (dir, name, body) in [
+        ("e", "chrome-extensions", "body"),
+        ("s", "screenshot", "body"),
+        ("m", "mention", "see screnshot"),
+    ] {
+        fs::create_dir_all(source.join(dir)).unwrap();
+        fs::write(source.join(dir).join("SKILL.md"), skill(name, body)).unwrap();
+    }
+    library.scan().unwrap();
+    let names = |q: &str| {
+        library
+            .search(
+                SearchQuery {
+                    q: q.into(),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap()
+            .skills
+            .into_iter()
+            .map(|s| s.name)
+            .collect::<Vec<_>>()
+    };
+    for q in [
+        "chromeextensions",
+        "chrome_extensions",
+        "extentions",
+        "chrmoe",
+        "chrext",
+        "descriptoin chrome",
+    ] {
+        assert_eq!(names(q), ["chrome-extensions"], "{q}");
+    }
+    assert_eq!(names("日本語の要約"), Vec::<String>::new());
+    assert_eq!(names("日本語検作"), ["日本語検索"]);
+    // 本文の部分一致が、名前の打ち間違いより上。
+    assert_eq!(names("screnshot"), ["mention", "screenshot"]);
+    // 曖昧一致した語がある結果は、全語が部分一致する結果より下。
+    assert_eq!(names("chrome screnshot"), Vec::<String>::new());
+    assert_eq!(names("body screnshot"), ["screenshot"]);
+    fs::create_dir_all(source.join("p")).unwrap();
+    fs::write(
+        source.join("p/SKILL.md"),
+        skill("body-screenshot-tool", "screnshot"),
+    )
+    .unwrap();
+    fs::create_dir_all(source.join("d")).unwrap();
+    fs::write(source.join("d/SKILL.md"), skill("data-pipeline", "body")).unwrap();
+    library.scan().unwrap();
+    // p は body が名前、screnshot が本文の部分一致。screenshot は名前が打ち間違い。
+    assert_eq!(
+        names("body screnshot"),
+        ["body-screenshot-tool", "screenshot"]
+    );
+    // 単語の境目をまたぐ一致はしない。
+    assert_eq!(names("api"), Vec::<String>::new());
+    // 不在の一覧は一括削除の対象になるため、曖昧一致を使わない。
+    fs::remove_file(source.join("s/SKILL.md")).unwrap();
+    library.scan().unwrap();
+    for (q, total) in [("screnshot", 0), ("screenshot", 1)] {
+        let missing = SearchQuery {
+            q: q.into(),
+            status: "missing".into(),
+            ..Default::default()
+        };
+        assert_eq!(library.search(missing, false).unwrap().total, total, "{q}");
+    }
+    // 短い語は曖昧にせず、本文の部分一致は残る。
+    assert_eq!(names("chmo"), Vec::<String>::new());
+    assert_eq!(names("初版"), ["日本語検索"]);
+}
+
+#[test]
 fn literal_unicode_search_filters_and_path_boundaries() {
     let (base, library, source) = fixture();
     let id = id(&library);

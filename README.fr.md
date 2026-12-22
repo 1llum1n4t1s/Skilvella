@@ -4,7 +4,7 @@
 
 Une application locale qui organise dans votre navigateur de vastes collections de fichiers `SKILL.md` et ne charge que les compétences dont vous avez besoin via MCP. Quel que soit le nombre de compétences, elle n'expose que trois outils MCP.
 
-- Recherche par mots-clés dans les noms, descriptions, contenus et étiquettes, y compris la recherche de sous-chaînes en japonais.
+- Recherche par mots-clés dans les noms, descriptions, contenus et étiquettes, y compris la recherche de sous-chaînes en japonais. Recherche approximative tolérant les fautes de frappe et les abréviations.
 - Enregistrement de dossiers, création de compétences, modification du contenu, étiquettes et catégories, opérations groupées et activation de la publication MCP compétence par compétence.
 - Historique enregistré avant chaque modification avec restauration, détection des conflits avec les modifications externes, et vérification des noms en double, des erreurs de syntaxe et des fichiers manquants.
 - Windows / macOS / Linux. Utilisez le navigateur du même PC.
@@ -181,7 +181,7 @@ skilvella --help
 - Si un déplacement de dossier interrompu d'une ancienne version ne peut pas être récupéré au démarrage, le démarrage est abandonné. Les données d'origine et l'enregistrement de migration sont conservés.
 - L'emplacement des données et les emplacements d'enregistrement des compétences ne peuvent pas se chevaucher. Indiquez des dossiers distincts sur un disque local.
 - Les modifications faites dans un autre onglet sont aussi détectées comme conflits à l'enregistrement. Copiez le brouillon conservé, rechargez la page et fusionnez-le dans le dernier contenu.
-- La recherche utilise un ET séparé par des espaces et une correspondance de sous-chaînes. La recherche de compétences en anglais par le sens à partir d'une requête en japonais, les modèles d'embedding et la synchronisation cloud ne sont pas inclus.
+- La recherche utilise un ET séparé par des espaces ; les sous-chaînes exactes passent en premier, puis les mots non trouvés sont comparés de façon approximative hors du contenu (fautes de frappe, abréviations, séparateurs omis). La recherche de compétences en anglais par le sens à partir d'une requête en japonais, les modèles d'embedding et la synchronisation cloud ne sont pas inclus.
 - Même si le dossier source passe hors ligne, les données d'enregistrement et l'historique sont conservés. Relancez l'analyse après la reconnexion.
 
 Les connexions sont limitées à `127.0.0.1`. L'application est destinée à un usage où vous faites confiance aux utilisateurs et aux processus du même PC.

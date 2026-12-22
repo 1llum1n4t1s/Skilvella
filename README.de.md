@@ -4,7 +4,7 @@
 
 Eine lokale App, die große Sammlungen von `SKILL.md`-Dateien im Browser organisiert und über MCP nur die Skills lädt, die Sie benötigen. Egal wie viele Skills Sie haben, es werden nur drei MCP-Tools bereitgestellt.
 
-- Stichwortsuche in Namen, Beschreibungen, Inhalten und Tags, einschließlich japanischer Teilstringsuche.
+- Stichwortsuche in Namen, Beschreibungen, Inhalten und Tags, einschließlich japanischer Teilstringsuche. Unscharfe Suche, die Tippfehler und Abkürzungen toleriert.
 - Ordner registrieren, Skills erstellen, Inhalte bearbeiten, Tags und Kategorien, Sammelvorgänge und eine Umschaltung der MCP-Veröffentlichung pro Skill.
 - Vor jeder Bearbeitung gespeicherter Verlauf mit Wiederherstellung, Konflikterkennung bei externen Änderungen sowie Prüfungen auf doppelte Namen, Syntaxfehler und fehlende Dateien.
 - Windows / macOS / Linux. Verwenden Sie den Browser auf demselben PC.
@@ -181,7 +181,7 @@ skilvella --help
 - Kann ein unterbrochenes Verschieben eines Ordners aus einer alten Version beim Start nicht wiederhergestellt werden, wird der Start abgebrochen. Die ursprünglichen Daten und der Migrationseintrag bleiben erhalten.
 - Der Datenort und die Registrierungsorte der Skills dürfen sich nicht überschneiden. Geben Sie getrennte Ordner auf einem lokalen Datenträger an.
 - Auch Bearbeitungen in einem anderen Tab werden beim Speichern als Konflikte erkannt. Kopieren Sie den aufbewahrten Entwurf, laden Sie neu und führen Sie ihn mit dem neuesten Inhalt zusammen.
-- Die Suche verwendet durch Leerzeichen getrennte UND-Verknüpfung und Teilstringabgleich. Die bedeutungsbasierte Suche nach englischen Skills über eine japanische Anfrage, Embedding-Modelle und Cloud-Synchronisierung sind nicht enthalten.
+- Die Suche verknüpft durch Leerzeichen getrennte Wörter mit UND; exakte Teilstrings stehen vorn, nicht gefundene Wörter werden außerhalb des Inhalts unscharf verglichen (Tippfehler, Abkürzungen, fehlende Trennzeichen). Die bedeutungsbasierte Suche nach englischen Skills über eine japanische Anfrage, Embedding-Modelle und Cloud-Synchronisierung sind nicht enthalten.
 - Auch wenn der Quellordner offline geht, bleiben die Registrierungsdaten und der Verlauf erhalten. Scannen Sie nach der erneuten Verbindung erneut.
 
 Verbindungen sind auf `127.0.0.1` beschränkt. Die App ist für den Einsatz dort gedacht, wo Sie den Benutzern und Prozessen auf demselben PC vertrauen.

@@ -4,7 +4,7 @@
 
 Una aplicación local que organiza en el navegador grandes colecciones de archivos `SKILL.md` y carga mediante MCP solo las habilidades que necesitas. Sin importar cuántas habilidades tengas, expone únicamente tres herramientas MCP.
 
-- Búsqueda por palabras clave en nombres, descripciones, contenido y etiquetas, incluida la coincidencia de subcadenas en japonés.
+- Búsqueda por palabras clave en nombres, descripciones, contenido y etiquetas, incluida la coincidencia de subcadenas en japonés. Incluye búsqueda aproximada que tolera erratas y abreviaturas.
 - Registro de carpetas, creación de habilidades, edición de contenido, etiquetas y categorías, operaciones en lote y activación de la publicación MCP habilidad por habilidad.
 - Historial guardado antes de cada edición con restauración, detección de conflictos con ediciones externas y comprobaciones de nombres duplicados, errores de sintaxis y archivos ausentes.
 - Windows / macOS / Linux. Se usa desde el navegador del mismo PC.
@@ -181,7 +181,7 @@ skilvella --help
 - Si un traslado de carpeta interrumpido de una versión antigua no se puede recuperar al iniciar, el inicio se aborta. Se conservan los datos originales y el registro de migración.
 - La ubicación de los datos y las ubicaciones de registro de habilidades no pueden solaparse. Especifica carpetas separadas en un disco local.
 - Las ediciones hechas en otra pestaña también se detectan como conflictos al guardar. Copia el borrador conservado, recarga y combínalo con el contenido más reciente.
-- La búsqueda usa AND separado por espacios y coincidencia de subcadenas. No se incluyen la búsqueda por significado de habilidades en inglés desde una consulta en japonés, los modelos de embeddings ni la sincronización en la nube.
+- La búsqueda usa AND separado por espacios; las subcadenas exactas van primero y las palabras sin resultado se comparan de forma aproximada fuera del contenido (erratas, abreviaturas, separadores omitidos). No se incluyen la búsqueda por significado de habilidades en inglés desde una consulta en japonés, los modelos de embeddings ni la sincronización en la nube.
 - Aunque la carpeta de origen quede sin conexión, se conservan los datos de registro y el historial. Vuelve a escanear después de que se reconecte.
 
 Las conexiones están limitadas a `127.0.0.1`. Está pensada para usarse donde confíes en los usuarios y procesos del mismo PC.
