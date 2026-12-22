@@ -16,7 +16,7 @@ Open [http://127.0.0.1:7465/](http://127.0.0.1:7465/) or click the tray / menu b
 
 On first launch `~/.agents/skills`, `$CODEX_HOME/skills`, or `~/.codex/skills` is registered. "Add folder" registers a folder as is; files are never moved, and overlapping folders are refused. `SKILL.md` is found recursively (skipping links, `.git`, `node_modules`, `target`, `.work`). Moved folders use "Change folder location"; "Stop managing" never deletes files.
 
-New readable skills are published to MCP; change it in the "Status" column. Edits save to the real file, and external edits are watched. Fix problems from "Read errors". Missing skills keep their registrations under "Missing".
+New readable skills are published to MCP; change it in the "Status" column. Edits save to the real file, and external edits are watched. Fix problems from "Read errors". Missing skills keep their registrations under "Missing". Search tolerates typos, abbreviated names, and missing separators, and ranks literal matches first; skill bodies are matched literally only.
 
 <a id="app-updates"></a>
 
