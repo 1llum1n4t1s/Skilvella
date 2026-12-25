@@ -1,7 +1,9 @@
 //! 偽の R2 配信元（skilvella.kagayoi.com/portable）だけを返す、外部へ接続しないテスト用プロキシ。
 //! latest.json と候補版の SHA256SUMS.txt・アーカイブだけを GET で返し、それ以外は 404 にする。
 use anyhow::{Context, Result, ensure};
-use rustls::{ServerConfig, ServerConnection, StreamOwned, pki_types::PrivatePkcs8KeyDer};
+use rustls::{
+    ServerConfig, ServerConnection, StreamOwned, crypto::ring, pki_types::PrivatePkcs8KeyDer,
+};
 use skilvella::update::release::regression::Inputs;
 use std::{
     fs,
@@ -30,7 +32,11 @@ impl ReleaseFeed {
         let cert = rcgen::generate_simple_self_signed(vec![HOST.to_owned()])?;
         fs::write(cert_path, cert.cert.pem())?;
         let key = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
-        let config = ServerConfig::builder()
+        // テスト用の偽の配信元なので、耐量子計算機暗号に未対応という理由の非推奨は許容する。
+        #[allow(deprecated)]
+        let provider = ring::default_provider();
+        let config = ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()?
             .with_no_client_auth()
             .with_single_cert(vec![cert.cert.der().clone()], key.into())?;
         let config = Arc::new(config);
