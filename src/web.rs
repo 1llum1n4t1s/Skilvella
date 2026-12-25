@@ -1329,7 +1329,7 @@ async fn set_directory(
                 ),
                 true,
                 LibraryForms {
-                    directory_draft: Some(form.path),
+                    directory_draft: Some(form.path.trim().to_owned()),
                     ..Default::default()
                 },
             )
@@ -1412,7 +1412,7 @@ async fn add_source(
                 folder_error_text(locale, "登録できませんでした: {detail}", e),
                 true,
                 LibraryForms {
-                    add_path: f.path,
+                    add_path: f.path.trim().to_owned(),
                     ..Default::default()
                 },
             )
@@ -1490,7 +1490,7 @@ async fn relocate_source(
                 ),
                 true,
                 LibraryForms {
-                    relocate_draft: Some(form.path),
+                    relocate_draft: Some(form.path.trim().to_owned()),
                     ..Default::default()
                 },
             )
@@ -2170,7 +2170,8 @@ async fn create(
         return r;
     }
     let source = f.source.clone();
-    let dir = f.relative_dir.clone();
+    let relative_dir = f.relative_dir.trim().to_owned();
+    let dir = relative_dir.clone();
     let content = f.content.clone();
     match state
         .run_mut(move |lib| lib.create_skill(&source, &dir, &content))
@@ -2185,7 +2186,7 @@ async fn create(
                 locale,
                 &state,
                 f.source,
-                f.relative_dir,
+                relative_dir,
                 f.content,
                 with_detail(locale, "作成できませんでした: {detail}", e),
             )

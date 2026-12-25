@@ -120,7 +120,7 @@ impl SkillServer {
         }
     }
     #[tool(
-        description = "Search published skills by keywords. Returns summaries and IDs; pass a result's id to load_skill.",
+        description = "Search published skills by keywords (fuzzy: tolerates typos, abbreviated names and missing separators; exact matches rank first). Returns summaries and IDs; pass a result's id to load_skill.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,

@@ -4,7 +4,7 @@
 
 Um aplicativo local que organiza grandes coleções de arquivos `SKILL.md` no navegador e carrega via MCP somente as habilidades de que você precisa. Não importa quantas habilidades você tenha, ele expõe apenas três ferramentas MCP.
 
-- Busca por palavras-chave em nomes, descrições, conteúdo e etiquetas, incluindo correspondência de substrings em japonês.
+- Busca por palavras-chave em nomes, descrições, conteúdo e etiquetas, incluindo correspondência de substrings em japonês. Inclui busca aproximada, tolerante a erros de digitação e abreviações.
 - Registro de pastas, criação de habilidades, edição de conteúdo, etiquetas e categorias, operações em lote e alternância da publicação via MCP por habilidade.
 - Histórico salvo antes de cada edição com restauração, detecção de conflitos com edições externas e verificações de nomes duplicados, erros de sintaxe e arquivos ausentes.
 - Windows / macOS / Linux. Use o navegador no mesmo PC.
@@ -181,7 +181,7 @@ skilvella --help
 - Se uma movimentação de pasta interrompida de uma versão antiga não puder ser recuperada na inicialização, a inicialização é abortada. Os dados originais e o registro de migração são mantidos.
 - O local dos dados e os locais de registro das habilidades não podem se sobrepor. Especifique pastas separadas em um disco local.
 - Edições feitas em outra aba também são detectadas como conflitos ao salvar. Copie o rascunho mantido, recarregue e mescle-o ao conteúdo mais recente.
-- A busca usa AND separado por espaços e correspondência de substrings. Buscar habilidades em inglês pelo significado a partir de uma consulta em japonês, modelos de embedding e sincronização na nuvem não estão incluídos.
+- A busca usa AND separado por espaços; substrings exatas vêm primeiro e as palavras não encontradas são comparadas de forma aproximada fora do conteúdo (erros de digitação, abreviações, separadores omitidos). Buscar habilidades em inglês pelo significado a partir de uma consulta em japonês, modelos de embedding e sincronização na nuvem não estão incluídos.
 - Mesmo que a pasta de origem fique offline, os dados de registro e o histórico são mantidos. Verifique novamente depois que ela for reconectada.
 
 As conexões são limitadas a `127.0.0.1`. O uso pretendido é onde você confia nos usuários e processos do mesmo PC.

@@ -296,7 +296,7 @@
   checks.forEach(input => input.addEventListener("change", selectionChanged));
   selectAll?.addEventListener("change", () => { checks.filter(isShown).forEach(input => { input.checked = selectAll.checked; }); selectionChanged(); });
   // 一覧の即時絞り込み: 表示中のページの行だけを、名前と説明で絞る。送信・ページ送りは従来どおりサーバー検索。
-  // サーバー側と同じく、空白区切りの全語を小文字化して部分一致で照合する（全角・半角は同一視しない）。
+  // サーバー側（src/library/fuzzy.rs）と同じく、空白区切りの全語を小文字化して部分一致と曖昧一致で照合する（全角・半角は同一視しない）。
   const filterInput = document.querySelector("[data-filter-input]");
   const filterStatus = document.querySelector("[data-filter-status]");
   // 「/」で絞り込み欄へ移動する。入力中・修飾キー付き・変換中は何もしない。折りたたまれていれば開く。
@@ -313,7 +313,59 @@
   }
   const filterRows = [...document.querySelectorAll(".table-wrap tbody tr")];
   if (filterInput && filterStatus && filterRows.length) {
-    const haystacks = filterRows.map(row => `${row.querySelector(".skill-name")?.textContent ?? ""} ${row.querySelector(".description")?.textContent ?? ""}`.toLowerCase());
+    const haystacks = filterRows.map(row => ({
+      name: (row.querySelector(".skill-name")?.textContent ?? "").toLowerCase(),
+      description: (row.querySelector(".description")?.textContent ?? "").toLowerCase(),
+    }));
+    const compact = text => text.replace(/[^\p{Alphabetic}\p{N}]/gu, "");
+    // 英数字の語は単語の先頭からだけ照合し、単語の境目をまたぐ偶然の一致（api と data-pipeline）を避ける。
+    const joined = (word, text) => {
+      const target = compact(word);
+      if ([...target].length < 3) return false;
+      if (!/^[\x00-\x7f]+$/.test(target)) return compact(text).includes(target);
+      const tokens = text.split(/[^\p{Alphabetic}\p{N}]+/u);
+      return tokens.some((_, i) => tokens.slice(i).join("").startsWith(target));
+    };
+    const joinedLong = (word, text) => [...compact(word)].length >= 5 && joined(word, text);
+    // text の先頭（anywhere なら任意の位置）から始まる部分との編集距離が allowed 以下か。
+    const within = (word, text, allowed, anywhere) => {
+      let before = null;
+      let column = Array.from({ length: word.length + 1 }, (_, i) => i);
+      let previous = null;
+      return [...text].some((c, index) => {
+        const next = [anywhere ? 0 : index + 1];
+        for (let i = 1; i <= word.length; i += 1) {
+          let cost = Math.min(column[i - 1] + (word[i - 1] === c ? 0 : 1), column[i] + 1, next[i - 1] + 1);
+          if (i > 1 && before && previous === word[i - 1] && word[i - 2] === c) cost = Math.min(cost, before[i - 2] + 1);
+          next.push(cost);
+        }
+        before = column;
+        column = next;
+        previous = c;
+        return next[word.length] <= allowed;
+      });
+    };
+    const typo = (word, text) => {
+      const letters = [...compact(word)];
+      if (letters.length < 5) return false;
+      const allowed = letters.length < 9 ? 1 : 2;
+      if (!/^[\x00-\x7f]+$/.test(letters.join(""))) return within(letters, text, allowed, true);
+      return [...text.split(/[^\p{Alphabetic}\p{N}]+/u), compact(text)].some(token => within(letters, token, allowed, false));
+    };
+    const abbreviation = (word, name) => {
+      if (!/^[a-z0-9]{3,}$/.test(word)) return false;
+      const letters = [...name];
+      return letters.some((c, start) => {
+        if (c !== word[0] || (start > 0 && /[\p{Alphabetic}\p{N}]/u.test(letters[start - 1]))) return false;
+        let found = 0;
+        letters.slice(start, start + word.length * 2).forEach(next => { if (next === word[found]) found += 1; });
+        return found === word.length;
+      });
+    };
+    const matches = (word, { name, description }) =>
+      name.includes(word) || description.includes(word)
+      || joined(word, name) || typo(word, name) || abbreviation(word, name)
+      || joinedLong(word, description) || typo(word, description);
     const keyOf = value => value.split(/\s+/).filter(Boolean).map(word => word.toLowerCase()).join(" ");
     const baseKey = keyOf(filterInput.defaultValue);
     filterStatus.hidden = false;
@@ -324,7 +376,7 @@
       const words = key && key !== baseKey ? key.split(" ") : [];
       let shown = 0;
       filterRows.forEach((row, index) => {
-        const match = words.every(word => haystacks[index].includes(word));
+        const match = words.every(word => matches(word, haystacks[index]));
         row.hidden = !match;
         if (match) shown += 1;
       });

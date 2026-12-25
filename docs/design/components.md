@@ -21,6 +21,7 @@
 | `src/locale.rs`、`src/locales/` | コマンドライン・トレイ／メニューバー・Setup版メッセージボックスなど、管理画面の外の人向け文言の言語決定（`SKILVELLA_LANGUAGE` → `LC_ALL` → `LC_MESSAGES` → `LANG` → OSの表示言語 → 英語）と同梱辞書からの翻訳 |
 | `src/mcp.rs` | rmcpによる `search_skills` / `load_skill` / `read_skill_file`。公開済みコンテンツの読み取り専用インターフェース |
 | `src/library.rs` | ソース登録、再帰走査、YAML検証、検索、公開判定、本文・メタデータ・履歴の保存、パスと親子境界の検査 |
+| `src/library/fuzzy.rs` | 検索語の曖昧一致（区切り記号の無視・打ち間違い・名前の略記）。`static/app.js` の即時絞り込みも同じ規則を持つ。詳細は [data-flow.md](data-flow.md) |
 | `src/model.rs` | 検索条件、スキル概要・本文・参照ファイル、フォルダー設定などの受渡し型 |
 | `src/watch.rs` | notifyによる再帰監視、通知の集約（除外フォルダー（`library::skipped`）の内側だけの通知は捨てる）、ソース変更・明示再スキャンに応じた監視登録の更新 |
 

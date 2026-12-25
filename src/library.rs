@@ -1,4 +1,5 @@
 use crate::model::*;
+mod fuzzy;
 mod remote_url;
 mod codex_index {
     use super::{
@@ -2819,6 +2820,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use saphyr::LoadableYamlNode;
 use sha2::{Digest, Sha256};
 use std::{
+    cmp::Reverse,
     collections::{HashMap, HashSet},
     fs,
     io::{Read, Write},
@@ -3448,11 +3450,11 @@ impl Library {
     }
 
     pub fn set_source_display_name(&self, alias: &str, name: &str) -> Result<()> {
+        let name = name.trim();
         ensure!(
             !name.chars().any(char::is_control) && name.chars().count() <= 100,
             "表示名は制御文字を含まない100文字以内で入力してください。"
         );
-        let name = name.trim();
         let _guard = self.write_guard()?;
         self.ensure_no_pending_migration()?;
         let mut c = self.connection()?;
@@ -4200,45 +4202,43 @@ impl Library {
         }
         let c = self.connection()?;
         let words: Vec<String> = query.q.split_whitespace().map(str::to_lowercase).collect();
+        // 索引は本文の読み込みを絞るためだけに使う。名前などは曖昧一致するため、行は絞らない。
         // 索引側も同じ Rust lowercase で正規化し、Unicode 展開の差による候補漏れを防ぐ。
-        let long: Vec<_> = words.iter().filter(|w| w.chars().count() >= 3).collect();
-        let expression = long
-            .iter()
-            .map(|w| format!("\"{}\"", w.replace('"', "\"\"")))
-            .collect::<Vec<_>>()
-            .join(" AND ");
+        // 3文字未満の語は索引で引けないため、その語があるときは全行の本文を読む。
+        let expression = if words.iter().any(|w| w.chars().count() < 3) {
+            String::new()
+        } else {
+            words
+                .iter()
+                .map(|w| format!("\"{}\"", w.replace('"', "\"\"")))
+                .collect::<Vec<_>>()
+                .join(" OR ")
+        };
         let sql = "WITH duplicates AS (
             SELECT d.name,count(*) AS n FROM skills d JOIN sources ds ON ds.alias=d.source
             WHERE ds.active=1 AND d.missing=0 AND d.error IS NULL AND d.name<>'' GROUP BY d.name
         ) SELECT k.id,k.source,k.relative_path,k.name,k.description,k.tags,k.category,k.published,k.error,k.missing,k.updated_at,coalesce(d.n,0)>1,
-            CASE WHEN ?1=0 THEN '' ELSE k.content END
+            CASE WHEN ?1=0 THEN ''
+                WHEN ?6='' OR k.id IN(SELECT id FROM skill_fts WHERE skill_fts MATCH ?6) THEN k.content
+                ELSE '' END
         FROM skills k JOIN sources s ON s.alias=k.source LEFT JOIN duplicates d ON d.name=k.name
         WHERE s.active=1 AND k.ignored IS NULL
             AND (?2=0 OR (k.published=1 AND k.missing=0 AND k.error IS NULL))
             AND (?3='' OR k.source=?3)
             AND (?4='' OR EXISTS(SELECT 1 FROM json_each(k.tags) WHERE value=?4 COLLATE NOCASE))
-            AND (?5='' OR k.category=?5)
-            AND (?6='' OR k.id IN(SELECT id FROM skill_fts WHERE skill_fts MATCH ?6))
+            AND (?5='' OR trim(k.category,char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288))=?5)
             AND CASE ?7 WHEN 'present' THEN k.missing=0 WHEN 'published' THEN k.published=1 WHEN 'unpublished' THEN k.published=0
                 WHEN 'error' THEN k.error IS NOT NULL WHEN 'errors' THEN k.error IS NOT NULL
                 WHEN 'missing' THEN k.missing=1 WHEN 'duplicate' THEN coalesce(d.n,0)>1 WHEN 'duplicates' THEN coalesce(d.n,0)>1 ELSE 1 END";
-        let sql = if long.is_empty() {
-            sql.to_owned()
-        } else {
-            sql.replace(
-                "(?6='' OR k.id IN(SELECT id FROM skill_fts WHERE skill_fts MATCH ?6))",
-                "k.id IN(SELECT id FROM skill_fts WHERE skill_fts MATCH ?6)",
-            )
-        };
-        let mut st = c.prepare(&sql)?;
+        let mut st = c.prepare(sql)?;
         let mut matches = Vec::new();
         for row in st.query_map(
             params![
                 !words.is_empty(),
                 published_only,
                 query.source,
-                query.tag,
-                query.category,
+                query.tag.trim(),
+                query.category.trim(),
                 expression,
                 query.status
             ],
@@ -4258,10 +4258,11 @@ impl Library {
                 }
             }
             let score = if words.is_empty() {
-                0
+                (Reverse(0), 0)
             } else {
-                // Literal contains is the Unicode-safe fallback for short terms and verifies FTS candidates.
-                match search_score(&s, &content, &words) {
+                // 完全な部分一致を優先し、当たらない語は曖昧一致で確かめる。
+                // 不在の一覧は一括削除（取り消せない）の対象になるため、似ているだけの行は含めない。
+                match search_score(&s, &content, &words, query.status != "missing") {
                     Some(score) => score,
                     None => continue,
                 }
@@ -4276,7 +4277,7 @@ impl Library {
         } else {
             (query.offset, query.limit.min(100))
         };
-        let compare = |a: &(usize, SkillSummary), b: &(usize, SkillSummary)| {
+        let compare = |a: &(SearchRank, SkillSummary), b: &(SearchRank, SkillSummary)| {
             b.0.cmp(&a.0)
                 .then_with(|| a.1.name.cmp(&b.1.name))
                 .then_with(|| a.1.id.cmp(&b.1.id))
@@ -4565,7 +4566,8 @@ impl Library {
             Self::ensure_listed(&c, id)?;
         }
         let tags = normalize_tags(&metadata.tags)?;
-        ensure!(metadata.category.len() <= 200, "Category is too long");
+        let category = metadata.category.trim();
+        ensure!(category.len() <= 200, "Category is too long");
         let tx = c.unchecked_transaction()?;
         if metadata.published {
             refresh_valid(&tx, id, &self.locate(&tx, id)?.1)?;
@@ -4575,7 +4577,7 @@ impl Library {
             params![
                 id,
                 serde_json::to_string(&tags)?,
-                metadata.category,
+                category,
                 metadata.published
             ],
         )?;
@@ -4985,42 +4987,62 @@ impl Library {
     }
 }
 
-/// 検索語（小文字化・空白なし）がすべて一致すれば点数（名前10・タグ5・他1の合計）を返す。
-/// 名前・説明・タグ・カテゴリで足りない語がある場合だけ本文を小文字化する。
-fn search_score(s: &SkillSummary, content: &str, words: &[String]) -> Option<usize> {
+/// 検索の並び順のキー。曖昧一致した語の少なさ、点数の順に比べる。
+type SearchRank = (Reverse<usize>, usize);
+
+/// 全語が一致するときだけ並び順のキー（大きいほど上）を返す。曖昧一致した語が少ないほど上で、
+/// 同数なら点数（部分一致は名前1000・タグ500・説明/カテゴリ/本文100、曖昧一致は名前の区切り違い50・
+/// 名前の打ち間違い/略記10・他1）の合計順。曖昧一致は本文を対象にせず、`fuzzy` が偽なら使わない。
+fn search_score(
+    s: &SkillSummary,
+    content: &str,
+    words: &[String],
+    fuzzy: bool,
+) -> Option<SearchRank> {
     let name = s.name.to_lowercase();
     let description = s.description.to_lowercase();
     let tags = s.tags.join(" ").to_lowercase();
     let category = s.category.to_lowercase();
-    let rest: Vec<&String> = words
-        .iter()
-        .filter(|w| {
-            !(name.contains(w.as_str())
-                || description.contains(w.as_str())
-                || tags.contains(w.as_str())
-                || category.contains(w.as_str()))
-        })
-        .collect();
-    if !rest.is_empty() {
-        let content = content.to_lowercase();
-        if !rest.iter().all(|w| content.contains(w.as_str())) {
+    let mut lowered = None;
+    let mut fuzzy_words = 0;
+    let score = words.iter().try_fold(0, |total, w| {
+        let w = w.as_str();
+        let exact = if name.contains(w) {
+            Some(1000)
+        } else if tags.contains(w) {
+            Some(500)
+        } else if description.contains(w)
+            || category.contains(w)
+            || lowered
+                .get_or_insert_with(|| content.to_lowercase())
+                .contains(w)
+        {
+            Some(100)
+        } else {
+            None
+        };
+        if let Some(score) = exact {
+            return Some(total + score);
+        }
+        if !fuzzy {
             return None;
         }
-    }
-    Some(
-        words
-            .iter()
-            .map(|w| {
-                if name.contains(w.as_str()) {
-                    10
-                } else if tags.contains(w.as_str()) {
-                    5
-                } else {
-                    1
-                }
-            })
-            .sum(),
-    )
+        fuzzy_words += 1;
+        let score = if fuzzy::joined(w, &name) {
+            50
+        } else if fuzzy::typo(w, &name) || fuzzy::abbreviation(w, &name) {
+            10
+        } else if [&tags, &description, &category]
+            .into_iter()
+            .any(|text| fuzzy::joined_long(w, text) || fuzzy::typo(w, text))
+        {
+            1
+        } else {
+            return None;
+        };
+        Some(total + score)
+    })?;
+    Some((Reverse(fuzzy_words), score))
 }
 
 fn summary_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SkillSummary> {
