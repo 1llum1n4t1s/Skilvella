@@ -3450,11 +3450,11 @@ impl Library {
     }
 
     pub fn set_source_display_name(&self, alias: &str, name: &str) -> Result<()> {
+        let name = name.trim();
         ensure!(
             !name.chars().any(char::is_control) && name.chars().count() <= 100,
             "表示名は制御文字を含まない100文字以内で入力してください。"
         );
-        let name = name.trim();
         let _guard = self.write_guard()?;
         self.ensure_no_pending_migration()?;
         let mut c = self.connection()?;
@@ -4226,7 +4226,7 @@ impl Library {
             AND (?2=0 OR (k.published=1 AND k.missing=0 AND k.error IS NULL))
             AND (?3='' OR k.source=?3)
             AND (?4='' OR EXISTS(SELECT 1 FROM json_each(k.tags) WHERE value=?4 COLLATE NOCASE))
-            AND (?5='' OR k.category=?5)
+            AND (?5='' OR trim(k.category,char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288))=?5)
             AND CASE ?7 WHEN 'present' THEN k.missing=0 WHEN 'published' THEN k.published=1 WHEN 'unpublished' THEN k.published=0
                 WHEN 'error' THEN k.error IS NOT NULL WHEN 'errors' THEN k.error IS NOT NULL
                 WHEN 'missing' THEN k.missing=1 WHEN 'duplicate' THEN coalesce(d.n,0)>1 WHEN 'duplicates' THEN coalesce(d.n,0)>1 ELSE 1 END";
@@ -4237,8 +4237,8 @@ impl Library {
                 !words.is_empty(),
                 published_only,
                 query.source,
-                query.tag,
-                query.category,
+                query.tag.trim(),
+                query.category.trim(),
                 expression,
                 query.status
             ],
@@ -4566,7 +4566,8 @@ impl Library {
             Self::ensure_listed(&c, id)?;
         }
         let tags = normalize_tags(&metadata.tags)?;
-        ensure!(metadata.category.len() <= 200, "Category is too long");
+        let category = metadata.category.trim();
+        ensure!(category.len() <= 200, "Category is too long");
         let tx = c.unchecked_transaction()?;
         if metadata.published {
             refresh_valid(&tx, id, &self.locate(&tx, id)?.1)?;
@@ -4576,7 +4577,7 @@ impl Library {
             params![
                 id,
                 serde_json::to_string(&tags)?,
-                metadata.category,
+                category,
                 metadata.published
             ],
         )?;

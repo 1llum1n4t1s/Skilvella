@@ -553,6 +553,26 @@ fn forget_missing_preserves_search_filters_and_ignores_page_bounds() {
 }
 
 #[test]
+fn search_matches_stored_category_with_surrounding_whitespace() {
+    let (base, library, _source) = fixture();
+    let alpha = id(&library);
+    let db = rusqlite::Connection::open(base.join("data/library.sqlite3")).unwrap();
+    let stored = "\u{a0}\u{3000}分類 A ";
+    db.execute(
+        "UPDATE skills SET category=?2 WHERE id=?1",
+        [&alpha, stored],
+    )
+    .unwrap();
+    for (category, total) in [("分類 A", 1), (stored, 1), ("分類", 0)] {
+        let query = SearchQuery {
+            category: category.into(),
+            ..Default::default()
+        };
+        assert_eq!(library.search(query, false).unwrap().total, total);
+    }
+}
+
+#[test]
 fn single_updates_keep_unicode_search_and_other_skills_and_scan_repairs_index() {
     let (base, library, _source) = fixture();
     let alpha = id(&library);

@@ -183,12 +183,19 @@ pub struct SkillDetail {
     pub base_dir: String,
 }
 
+fn trimmed<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    Ok(String::deserialize(deserializer)?.trim().to_owned())
+}
+
 #[derive(Clone, Debug, Deserialize, Default)]
 #[serde(default)]
 pub struct SearchQuery {
+    #[serde(deserialize_with = "trimmed")]
     pub q: String,
     pub source: String,
+    #[serde(deserialize_with = "trimmed")]
     pub tag: String,
+    #[serde(deserialize_with = "trimmed")]
     pub category: String,
     pub status: String,
     pub limit: usize,
