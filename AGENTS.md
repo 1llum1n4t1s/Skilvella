@@ -13,6 +13,13 @@ cargo clippy --locked --features release-update-test --bin skilvella-release --t
 cargo test --locked --features launcher
 ```
 
+- Windowsでは次の2つも実行してください（CIもWindowsジョブだけで実行します。Setup版の `windows-installer` 機能は他の確認でコンパイルされません）。
+
+```sh
+cargo clippy --locked --features windows-installer --lib --bin skilvella -- -D warnings
+cargo test --locked --features windows-installer --lib update::auto
+```
+
 - 修正の途中は、変更に対応するテスト（`cargo test --locked --features launcher --test <名前>`）だけを実行し、上の一式は作業の最後に1回実行してください。
 - Cargo.toml・Cargo.lock・機能を変えたら `cargo build --release --locked` も実行してください。
 - 変更した契約に対応する検証を維持してください。
@@ -45,7 +52,7 @@ cargo test --locked --features launcher
 
 | 規約 | 強制 |
 | --- | --- |
-| ワークフローの `uses:` はタグやブランチではなく、40文字のコミット SHA に固定する | `tests/workflow_uses.rs` |
+| ワークフローの `uses:` はタグやブランチではなく、40文字のコミット SHA に固定する（例外は `1llum1n4t1s/Sigilune@v1` の完全一致だけ） | `tests/workflow_uses.rs` |
 | 配布スクリプトは full nupkg の名前と `SHA256SUMS.txt` の行順を組み立て直さない。書いたファイルを読む | `tests/release_scripts.rs` |
 | コマンドの標準出力を `grep -q` へ直接パイプしない。変数に受けてから照合する | `tests/command_output.rs` |
 | `vpk --help` は色付けのエスケープを同じ文で除いてから照合する | `tests/command_output.rs` |

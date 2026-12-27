@@ -47,3 +47,11 @@ jobs:
       - run: cargo test --locked --features launcher
         env:
           SKILVELLA_MIGRATION_TEST_ROOT: ${{ runner.temp }}
+      # Setup版（windows-installer 機能）のコードは Windows でだけコンパイルされ、上の検査には含まれない。
+      # 通常の ZIP 版の検査にこの機能を混ぜないよう、別のステップで実行する。
+      - if: runner.os == 'Windows'
+        run: cargo clippy --locked --features windows-installer --lib --bin skilvella -- -D warnings
+      - if: runner.os == 'Windows'
+        run: cargo test --locked --features windows-installer --lib update::auto
+        env:
+          SKILVELLA_MIGRATION_TEST_ROOT: ${{ runner.temp }}

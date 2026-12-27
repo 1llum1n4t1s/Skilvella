@@ -16,6 +16,12 @@ update-feed-test = ["windows-installer"]
 release-tools = []
 release-update-test = ["release-tools", "dep:rcgen", "dep:rustls"]
 
+# rcgen と rustls は `tests/release_update.rs`（release-update-test 機能）だけが使う。そのテストは `test = false` のため、
+# `--all-targets` のようにテストを含めずビルドすると、固定版の cargo が未使用と誤って警告する。
+# 依存ごとの指定はできないので、この lint をパッケージ全体で止める。
+[lints.cargo]
+unused_dependencies = "allow"
+
 [[bin]]
 name = "skilvella-release"
 path = "src/bin/skilvella-release.rs"
@@ -44,15 +50,15 @@ askama = { version = "0.16.1", default-features = false, features = ["derive", "
 axum = { version = "0.8.9", default-features = false, features = ["form", "http1", "json", "query", "tokio"] }
 comrak = { version = "1.0.0", default-features = false }
 notify = "9"
-rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"], optional = true }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"], optional = true }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 tar = { version = "0.4", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 rmcp = { version = "3.9.0", default-features = false, features = ["server", "macros", "transport-streamable-http-server"] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
-saphyr = "0.4.1"
-saphyr-parser = "0.4.1"
+saphyr = "0.5.0"
+saphyr-parser = "0.5.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
