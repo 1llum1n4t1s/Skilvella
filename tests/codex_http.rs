@@ -1269,7 +1269,9 @@ async fn library_shows_filter_fold_and_bulk_bar_after_the_list() {
     let search_form = body.find("class=\"search-panel\"").unwrap();
     let bulk_form = body.find("id=\"bulk-form\"").unwrap();
     assert!(search_form < table_end && table_end < bulk_form);
-    assert!(body.contains("action=\"/bulk\" id=\"bulk-form\" class=\"bulk-bar\""));
+    // action の一覧条件は、適用後に同じ一覧へ戻すために使う。
+    assert!(body.contains("action=\"/bulk?"));
+    assert!(body.contains("\" id=\"bulk-form\" class=\"bulk-bar\""));
     assert!(body.contains("id=\"selected-ids\"") && body.contains("name=\"codex_mode\""));
     // 見出しは文書の先頭から h1 の順に並べ、サイドバーの見出しは見出し要素にしない。
     assert!(body.find("<h1>").unwrap() < body.find("<h2").unwrap_or(usize::MAX));
@@ -1277,10 +1279,84 @@ async fn library_shows_filter_fold_and_bulk_bar_after_the_list() {
     // 即時絞り込みは入力欄の属性と状態欄で有効になる。JavaScriptが無くても従来の検索フォームのまま送信できる。
     assert!(body.contains("data-filter-input>"));
     assert!(body.contains("data-filter-status role=\"status\" aria-live=\"polite\" hidden>"));
-    assert!(body.contains("method=\"get\" action=\"/\" class=\"search-panel\""));
+    assert!(body.contains("method=\"get\" action=\"/\" id=\"search-form\" class=\"search-panel\""));
 
     // 該当するスキルがないときは一括変更がないため、タブも出さない。
     let empty = get("/?q=no-such-skill-keyword").await;
     assert!(empty.contains("class=\"search-panel\""));
     assert!(!empty.contains("role=\"tablist\"") && !empty.contains("id=\"bulk-form\""));
+}
+
+#[tokio::test]
+async fn bulk_change_returns_to_the_list_and_can_be_undone_once() {
+    let root = common::isolated_root("bulk-undo");
+    let home = root.join("home");
+    let source = root.join("source");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(source.join("example")).unwrap();
+    fs::write(
+        source.join("example/SKILL.md"),
+        "---\nname: example\ndescription: Example skill\n---\nBody\n",
+    )
+    .unwrap();
+    let library = Library::open_for_user(&root.join("data"), &home, None).unwrap();
+    library.add_source("test", &source).unwrap();
+    let id = library.search(Default::default(), false).unwrap().skills[0]
+        .id
+        .clone();
+    let state = AppState::new(library);
+    let server = common::HttpServer::start(state.clone()).await;
+    let client = common::no_redirect_client();
+    let token = state.csrf.to_string();
+    let base = server.base.clone();
+    let tags = || state.library.detail(&id, false).unwrap().summary.tags;
+
+    let response = common::post_form(
+        &client,
+        &format!("{base}/bulk?source=test&status=present"),
+        &[
+            ("csrf", &token),
+            ("scope", "all"),
+            ("expected", "1"),
+            ("tags", "added"),
+        ],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let location = response.headers()["location"].to_str().unwrap().to_owned();
+    assert!(location.contains("source=test") && location.contains("message=skills-updated"));
+    assert_eq!(tags(), ["added"]);
+    let page = client
+        .get(format!("{base}{location}"))
+        .send()
+        .await
+        .unwrap();
+    let page = page.text().await.unwrap();
+    assert!(page.contains("action=\"/bulk/undo?"));
+    let operation = location.split("&undo=").nth(1).unwrap();
+
+    let undo_url = format!("{base}/bulk/undo?source=test");
+    let refused = common::post_form(
+        &client,
+        &undo_url,
+        &[("csrf", "wrong"), ("operation", operation)],
+    )
+    .await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert_eq!(tags(), ["added"]);
+    for expected in [
+        "message=bulk-undone&restored=1&kept=0",
+        "message=bulk-undo-expired",
+    ] {
+        let response = common::post_form(
+            &client,
+            &undo_url,
+            &[("csrf", &token), ("operation", operation)],
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let location = response.headers()["location"].to_str().unwrap();
+        assert!(location.contains(expected), "{location}");
+        assert!(tags().is_empty());
+    }
 }

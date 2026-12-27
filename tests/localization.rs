@@ -173,7 +173,8 @@ async fn initial_html_is_localized_without_javascript() {
         .unwrap();
     assert!(body.contains("<title>設定 · Skilvella</title>"));
     assert!(body.contains("日本語の説明"));
-    assert!(body.contains("<h1>保存</h1>"));
+    // 本文の見出しは画面の h1 と重ならないよう1段下げる。
+    assert!(body.contains("<h2>保存</h2>"));
     assert!(body.contains("unique-path/SKILL.md"));
 
     // 件数は通知IDと値で引き渡し、遷移先のリクエストで翻訳する。
@@ -269,6 +270,24 @@ async fn draft_page_for_missing_skill_keeps_draft_and_hides_internal_error() {
     assert!(!body.contains("Skill not found"));
     assert!(!body.contains("Source not found"));
     assert!(!body.contains("Query returned no rows"));
+
+    // 本文が原因の失敗は警告として知らせ、本文の欄に印を付ける。新規作成は所属を示さない。
+    let body = common::form_post(&Client::new(), format!("{}/skills/create", server.base))
+        .header(header::ACCEPT_LANGUAGE, "ja")
+        .body(format!(
+            "csrf={}&source=local&relative_dir=x&content=no-header",
+            state.csrf
+        ))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(body.contains("class=\"notice warning\" role=\"alert\""));
+    assert!(body.contains("name=\"content\" aria-invalid=\"true\""));
+    assert_eq!(body.matches("aria-invalid=\"true\"").count(), 1);
+    assert!(!body.contains("aria-current=\"location\""));
 }
 
 /// 存在しない取得元の名前変更は、エラー画面（`failure`）で400と専用文言を返す。
@@ -329,7 +348,7 @@ async fn missing_skill_page_shows_user_facing_message_with_404() {
         assert!(body.contains(message), "{language}");
         assert!(body.contains("class=\"notice danger\""), "{language}");
         assert!(
-            body.contains("<a class=\"button\" href=\"/\">"),
+            body.contains("<a class=\"button\" href=\"/\" data-library-link>"),
             "{language}"
         );
         assert!(!body.contains("Query returned no rows"), "{language}");
@@ -760,4 +779,178 @@ fn unknown_option_error_is_localized() {
     };
     assert!(run("en").contains("Unknown option: --bogus (see --help)"));
     assert!(run("ja").contains("不明なオプション: --bogus（--help を参照）"));
+}
+
+#[test]
+fn invalid_port_error_is_localized() {
+    for port in ["abc", "70000"] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_skilvella"))
+            .args(["--port", port])
+            .env("SKILVELLA_LANGUAGE", "ja")
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{port}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("ポート番号が不正です"), "{stderr}");
+    }
+}
+
+/// 画面の非同期要求のトークン不一致は、更新操作と同じJSONで再読み込みを案内する。
+/// 通常のフォーム送信はHTMLのまま。
+#[tokio::test]
+async fn fetch_requests_get_a_json_reload_notice_for_a_stale_token() {
+    let root = common::isolated_root("stale-token");
+    let state = AppState::new(Library::open(&root).unwrap());
+    let server = common::HttpServer::start(state.clone()).await;
+    let client = Client::new();
+    let id = "00000000-0000-0000-0000-000000000000";
+    for (path, body) in [
+        (
+            format!("/skills/{id}/published"),
+            "csrf=old&published=true".to_owned(),
+        ),
+        (format!("/skills/{id}/metadata"), "csrf=old".to_owned()),
+        (
+            format!("/skills/{id}/codex"),
+            "csrf=old&mode=search".to_owned(),
+        ),
+        (
+            format!("/settings/policy-operations/{id}"),
+            "csrf=old".to_owned(),
+        ),
+        ("/dialog/folder".to_owned(), "csrf=old".to_owned()),
+        ("/preview".to_owned(), "csrf=old&content=x".to_owned()),
+    ] {
+        let url = format!("{}{path}", server.base);
+        let response = common::form_post(&client, &url)
+            .header(header::ACCEPT, "application/json")
+            .body(body.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+        let json: serde_json::Value = response.json().await.expect(&path);
+        assert_eq!(json["reload"], true, "{path}");
+        assert!(
+            json["error"].as_str().unwrap().contains("再読み込み"),
+            "{path}"
+        );
+        let response = common::form_post(&client, &url)
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+        assert!(
+            response
+                .text()
+                .await
+                .unwrap()
+                .starts_with("<!doctype html>"),
+            "{path}"
+        );
+    }
+}
+
+const LANGUAGES: [&str; 9] = [
+    "ja", "en", "zh-CN", "zh-TW", "ko", "es", "fr", "de", "pt-BR",
+];
+
+/// 本文保存の競合の案内は、句点が重ならず、下書きを失う再読み込みを促さない。
+#[tokio::test]
+async fn save_conflict_notice_has_single_punctuation_and_no_reload_advice() {
+    let root = common::isolated_root("save-conflict");
+    std::fs::create_dir_all(root.join("skills/demo")).unwrap();
+    std::fs::write(
+        root.join("skills/demo/SKILL.md"),
+        "---\nname: demo\ndescription: d\n---\nbody\n",
+    )
+    .unwrap();
+    let library = Library::open(&root.join("data")).unwrap();
+    library.add_source("local", &root.join("skills")).unwrap();
+    let id = library.search(Default::default(), false).unwrap().skills[0]
+        .id
+        .clone();
+    let state = AppState::new(library);
+    let server = common::HttpServer::start(state.clone()).await;
+    // 詳細の同期停止の欄は、エラーがない間も説明の段落を持つ（非同期保存の失敗で欄だけを出すため）。
+    let detail = Client::new()
+        .get(format!("{}/skills/{id}", server.base))
+        .header(header::ACCEPT_LANGUAGE, "ja")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(detail.contains("<p>同期が停止しています。"));
+    for language in LANGUAGES {
+        let body = common::form_post(
+            &Client::new(),
+            format!("{}/skills/{id}/content", server.base),
+        )
+        .header(header::ACCEPT_LANGUAGE, language)
+        .body(format!("csrf={}&content=---%0Aname%3A%20demo%0Adescription%3A%20d%0A---%0Adraft%0A&revision=stale", state.csrf))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+        let notice = body
+            .split_once("class=\"notice warning\" role=\"alert\">")
+            .expect(language)
+            .1;
+        let notice = &notice[..notice.find('<').unwrap()];
+        assert!(
+            !notice.contains("。。") && !notice.contains(".."),
+            "{notice}"
+        );
+        if language == "ja" {
+            assert!(!notice.contains("再読み込み"), "{notice}");
+        }
+    }
+}
+
+/// フォルダーの追加で利用者の入力が原因の失敗は、訳した要約を出し、原文は詳細に残す。
+#[tokio::test]
+async fn folder_input_errors_are_translated_with_the_original_in_detail() {
+    let root = common::isolated_root("folder-errors");
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("file.txt");
+    std::fs::write(&file, "x").unwrap();
+    let state = AppState::new(Library::open(&root.join("data")).unwrap());
+    let server = common::HttpServer::start(state.clone()).await;
+    for (path, summary, raw) in [
+        (
+            root.join("missing").to_string_lossy().into_owned(),
+            "The folder was not found.",
+            "Source directory does not exist",
+        ),
+        (
+            "relative/folder".to_owned(),
+            "Enter the folder as an absolute path.",
+            "Directory must be absolute",
+        ),
+        (
+            file.to_string_lossy().into_owned(),
+            "The path is not a folder.",
+            "Source must be a directory",
+        ),
+    ] {
+        let body = common::form_post(&Client::new(), format!("{}/sources/add", server.base))
+            .header(header::ACCEPT_LANGUAGE, "en")
+            .body(common::encode_form(&[
+                ("csrf", state.csrf.as_ref()),
+                ("path", &path),
+            ]))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(body.contains(summary), "{raw}: {body}");
+        assert!(body.contains(raw), "{raw}");
+    }
 }

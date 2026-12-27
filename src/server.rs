@@ -32,10 +32,11 @@ pub fn router_with_shutdown(state: AppState, port: u16) -> (Router, impl FnOnce(
         config,
     );
     let boundary = Arc::new((hosts, origins));
-    // URL エンコードされた UTF-8 本文は最大3倍になる。本文自体の上限は保存層で検査する。
+    // 保存層はLFにした長さで2 MiBまで受け付ける。フォームは改行をCRLFで送り（最大2倍）、
+    // URLエンコードで1バイトが最大3バイトになるため、本文だけで12 MiBになりうる。
     let router = web::router()
         .nest_service("/mcp", service)
-        .layer(DefaultBodyLimit::max(6 * 1024 * 1024 + 64 * 1024))
+        .layer(DefaultBodyLimit::max(12 * 1024 * 1024 + 64 * 1024))
         .layer(middleware::from_fn(move |request: Request, next: Next| {
             let boundary = Arc::clone(&boundary);
             async move { local_boundary(request, next, &boundary.0, &boundary.1).await }

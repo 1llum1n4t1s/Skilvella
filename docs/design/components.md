@@ -17,6 +17,8 @@
 | `src/server.rs` | Axumルーターと `/mcp` の統合、Host / Origin検査、本文サイズ制限、応答セキュリティヘッダー |
 | `src/dialog.rs` | 管理画面の「参照」から開くOS標準のフォルダー選択ダイアログ（Windowsは専用STAスレッドの `IFileOpenDialog`、macOSは `osascript`、Linuxは `zenity` / `kdialog`）。パスを返すだけで登録はしない |
 | `src/web.rs`、`templates/`、`static/` | Askama SSR、フォーム操作、Comrakプレビュー、標準fetchによるプレビュー更新、未保存変更と二重送信への対処 |
+| `src/web/errors.rs` | 読み取りエラーや保存失敗の英語の文を、表示言語の要約と詳細に対応付ける |
+| `src/library/undo.rs` | 一括変更の取り消し用に、変更前の値を期限付きでメモリに保持する |
 | `src/web/i18n.rs`、`src/web/locales/` | 管理画面のリクエストごとの言語決定、同梱辞書からの翻訳とブラウザーで使う文言の選定 |
 | `src/locale.rs`、`src/locales/` | コマンドライン・トレイ／メニューバー・Setup版メッセージボックスなど、管理画面の外の人向け文言の言語決定（`SKILVELLA_LANGUAGE` → `LC_ALL` → `LC_MESSAGES` → `LANG` → OSの表示言語 → 英語）と同梱辞書からの翻訳 |
 | `src/mcp.rs` | rmcpによる `search_skills` / `load_skill` / `read_skill_file`。公開済みコンテンツの読み取り専用インターフェース |

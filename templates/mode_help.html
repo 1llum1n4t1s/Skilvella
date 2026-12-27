@@ -1,0 +1,9 @@
+<div popover id="mode-help" class="mode-help" role="dialog" aria-labelledby="mode-help-title"><h2 id="mode-help-title">{{ locale.text("呼び出し方式の違い") }}</h2>
+<table class="mode-table"><thead><tr><th scope="col">{{ locale.text("呼び出し方式") }}</th><th scope="col">{{ locale.text("誰が呼ぶか") }}</th><th scope="col">{{ locale.text("初期コンテキスト") }}</th></tr></thead><tbody>
+<tr><th scope="row">{{ locale.text("検索のみ（省コンテキスト）") }}</th><td>{{ locale.text("エージェントがMCP検索で見つけて使う") }}</td><td>{{ locale.text("使わない") }}</td></tr>
+<tr><th scope="row">{{ locale.text("コマンド候補のみ") }}</th><td>{{ locale.text("利用者がコマンドで呼ぶ") }}</td><td>{{ locale.text("使わない") }}</td></tr>
+<tr><th scope="row">{{ locale.text("自動選択のみ") }}</th><td>{{ locale.text("エージェントが自動で選ぶ") }}</td><td>{{ locale.text("名前と説明を使う") }}</td></tr>
+<tr><th scope="row">{{ locale.text("自動選択＋コマンド候補") }}</th><td>{{ locale.text("エージェントの自動選択と、利用者のコマンド") }}</td><td>{{ locale.text("名前と説明を使う") }}</td></tr>
+</tbody></table>
+<p class="note">{{ locale.text("公開中のスキルは、どの方式でもMCP検索で見つかります。") }}</p>
+<button type="button" popovertarget="mode-help" popovertargetaction="hide">{{ locale.text("閉じる") }}</button></div>

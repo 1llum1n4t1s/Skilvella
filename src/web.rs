@@ -1,11 +1,17 @@
+mod errors;
 mod i18n;
 
+use self::errors::ErrorText;
 use self::i18n::Locale;
-use crate::{AppState, model::*};
+use crate::{
+    AppState,
+    library::{BulkRecord, Library},
+    model::*,
+};
 use askama::Template;
 use axum::{
     Extension, Router,
-    extract::{Form, Path, Query, State},
+    extract::{Form, Path, Query, RawQuery, State},
     http::{HeaderMap, StatusCode, header},
     middleware,
     response::{Html, IntoResponse, Redirect, Response},
@@ -50,9 +56,10 @@ async fn policy_operation(
     Extension(locale): Extension<Locale>,
     State(state): State<AppState>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     Form(form): Form<Token>,
 ) -> Response {
-    if let Some(response) = csrf_error(locale, &state, &form.csrf) {
+    if let Some(response) = request_csrf_error(locale, &state, &headers, &form.csrf) {
         return response;
     }
     let Ok(id) = uuid::Uuid::parse_str(&id) else {
@@ -101,6 +108,8 @@ pub fn router() -> Router<AppState> {
         .route("/dialog/folder", post(pick_folder))
         .route("/scan", post(scan))
         .route("/bulk", post(bulk))
+        .route("/bulk/undo", post(undo_bulk))
+        .route("/settings/search-only", post(set_search_only))
         .route("/missing/forget", post(forget_missing))
         .route("/repositories/bulk", post(repository_bulk))
         .route("/skills/new", get(new_skill))
@@ -136,6 +145,11 @@ struct SettingsPage {
     has_link_clients: bool,
     /// 読み取れないフォルダー。同期の停止の警告から、対処できるフォルダー画面へ案内する。
     unavailable_folders: Vec<UnavailableFolder>,
+    folder_nav: FolderNav,
+    /// 「MCP検索だけで使う」を選んでいる。
+    search_only: bool,
+    /// 有効な同期先があり、「MCP検索だけで使う」を変更できないか。
+    client_enabled: bool,
 }
 /// 同期停止の警告から案内する、読み取れないフォルダー1件。
 struct UnavailableFolder {
@@ -180,12 +194,13 @@ fn client_has_status(settings: &CodexSyncSettings) -> bool {
 }
 async fn settings(Extension(locale): Extension<Locale>, State(state): State<AppState>) -> Response {
     let result = state
-        .run(|lib| {
+        .run(move |lib| {
             let detected = lib.detected_clients()?;
             let clients = SkillClient::ALL
                 .into_iter()
                 .map(|client| {
-                    let settings = lib.client_settings(client)?;
+                    let mut settings = lib.client_settings(client)?;
+                    settings.last_error = errors::sync_error(locale, &settings.last_error);
                     Ok(ClientSyncView {
                         key: client.key(),
                         label: client.label(),
@@ -199,18 +214,26 @@ async fn settings(Extension(locale): Extension<Locale>, State(state): State<AppS
                 .collect::<anyhow::Result<Vec<_>>>()?;
             // Libraryとは別のJSONから読む。読めない場合も既定値（ON）で表示する。
             let auto_update = crate::update::auto::load_settings(lib.data_dir()).auto_update;
+            let sources = lib.source_rows()?;
+            let folder_nav =
+                FolderNav::new(locale, &sources, &lib.saved_repository_groups()?, None);
             Ok((
                 clients,
-                unavailable_folders(&lib.source_rows()?),
+                unavailable_folders(&sources),
+                folder_nav,
                 auto_update,
+                lib.search_only()?,
             ))
         })
         .await;
     match result {
-        Ok((clients, unavailable_folders, auto_update)) => render(
+        Ok((clients, unavailable_folders, folder_nav, auto_update, search_only)) => render(
             locale,
             SettingsPage {
+                search_only,
+                client_enabled: clients.iter().any(|c| c.settings.enabled),
                 unavailable_folders,
+                folder_nav,
                 locale,
                 csrf: state.csrf.to_string(),
                 version: env!("CARGO_PKG_VERSION"),
@@ -346,48 +369,54 @@ struct CodexPolicyForm {
     #[serde(default)]
     operation: String,
 }
-// フォームで受理する値と、一覧で選択済みとして表示する値の対応を共有する。
-const CODEX_MODES: [(&str, CodexSkillPolicy); 4] = [
-    (
-        "search",
-        CodexSkillPolicy {
-            automatic: false,
-            command: false,
-        },
-    ),
-    (
-        "command",
-        CodexSkillPolicy {
-            automatic: false,
-            command: true,
-        },
-    ),
-    (
-        "automatic_only",
-        CodexSkillPolicy {
-            automatic: true,
-            command: false,
-        },
-    ),
-    (
-        "automatic",
-        CodexSkillPolicy {
-            automatic: true,
-            command: true,
-        },
-    ),
-];
-fn codex_mode(mode: &str) -> Option<CodexSkillPolicy> {
-    CODEX_MODES
-        .iter()
-        .find_map(|(name, policy)| (*name == mode).then(|| policy.clone()))
+/// 呼び出し方式の名前に対応する表示名の原文キー。
+fn mode_label(mode: &str) -> &'static str {
+    match mode {
+        "search" => "検索のみ（省コンテキスト）",
+        "command" => "コマンド候補のみ",
+        "automatic_only" => "自動選択のみ",
+        _ => "自動選択＋コマンド候補",
+    }
 }
-/// `codex_mode` の逆引き。表示する選択済みの値を `CODEX_MODES` から求める。
-fn policy_mode_name(policy: &CodexSkillPolicy) -> &'static str {
-    CODEX_MODES
-        .iter()
-        .find_map(|(name, value)| (policy == value).then_some(*name))
-        .unwrap_or_default()
+#[derive(Deserialize)]
+struct SearchOnlyForm {
+    csrf: String,
+    /// チェックボックス。未チェックだと項目ごと送られない。
+    #[serde(default)]
+    enabled: bool,
+    /// `library` なら保存後に一覧へ戻す。
+    #[serde(default, rename = "return")]
+    back: String,
+}
+async fn set_search_only(
+    Extension(locale): Extension<Locale>,
+    State(state): State<AppState>,
+    RawQuery(raw): RawQuery,
+    Query(query): Query<SearchQuery>,
+    Query(selection): Query<RepositorySelection>,
+    Form(form): Form<SearchOnlyForm>,
+) -> Response {
+    if let Some(response) = csrf_error(locale, &state, &form.csrf) {
+        return response;
+    }
+    match state
+        .run_mut(move |lib| lib.set_search_only(form.enabled))
+        .await
+    {
+        Ok(()) if form.back == "library" => {
+            Redirect::to(&list_url(raw.as_deref(), &selection, &query)).into_response()
+        }
+        Ok(()) => Redirect::to("/settings#codex").into_response(),
+        Err(e) => failure(locale, e),
+    }
+}
+/// フォームの action に付けた一覧条件のURL。条件がなければ全体の一覧。
+fn list_url(raw: Option<&str>, selection: &RepositorySelection, query: &SearchQuery) -> String {
+    if raw.is_none_or(str::is_empty) {
+        "/".into()
+    } else {
+        repository_page_url(selection, query)
+    }
 }
 async fn set_codex_policy(
     Extension(locale): Extension<Locale>,
@@ -398,10 +427,10 @@ async fn set_codex_policy(
     headers: HeaderMap,
     Form(form): Form<CodexPolicyForm>,
 ) -> Response {
-    if let Some(response) = csrf_error(locale, &state, &form.csrf) {
+    if let Some(response) = request_csrf_error(locale, &state, &headers, &form.csrf) {
         return response;
     }
-    let Some(policy) = codex_mode(&form.mode) else {
+    let Some(policy) = CodexSkillPolicy::from_mode(&form.mode) else {
         return error(
             locale,
             StatusCode::BAD_REQUEST,
@@ -472,10 +501,13 @@ async fn set_codex_policy(
                 Some(Ok(sync)) => Ok(sync),
                 _ => state.run(|lib| lib.sync_summary()).await,
             };
-            match sync {
-                Ok(sync) => axum::Json(
-                    serde_json::json!({"enabled": sync.enabled, "last_error": sync.last_error}),
-                )
+            let search_only = state.run(|lib| lib.search_only()).await;
+            match sync.and_then(|sync| Ok((sync, search_only?))) {
+                Ok((sync, search_only)) => axum::Json(serde_json::json!({
+                    "enabled": sync.enabled,
+                    "last_error": errors::sync_error(locale, &sync.last_error),
+                    "search_only": search_only,
+                }))
                 .into_response(),
                 Err(e) => failure(locale, e),
             }
@@ -514,7 +546,7 @@ async fn set_published(
     headers: HeaderMap,
     Form(form): Form<PublishedForm>,
 ) -> Response {
-    if let Some(response) = csrf_error(locale, &state, &form.csrf) {
+    if let Some(response) = request_csrf_error(locale, &state, &headers, &form.csrf) {
         return response;
     }
     let json = wants_json(&headers);
@@ -536,22 +568,22 @@ async fn set_published(
         .run_mut(move |lib| lib.set_published(&key, published))
         .await;
     let result = match saved {
-        Ok(()) if json => state.run(|lib| lib.sync_summary()).await.map(Some),
+        Ok(()) if json => state
+            .run(|lib| Ok((lib.sync_summary()?, lib.search_only()?)))
+            .await
+            .map(Some),
         Ok(()) => Ok(None),
         Err(e) => Err(e),
     };
     match result {
-        Ok(Some(sync)) => axum::Json(serde_json::json!({
+        Ok(Some((sync, search_only))) => axum::Json(serde_json::json!({
             "published": published,
             "enabled": sync.enabled,
-            "last_error": sync.last_error,
+            "last_error": errors::sync_error(locale, &sync.last_error),
+            "search_only": search_only,
         }))
         .into_response(),
-        Err(e) if json => (
-            StatusCode::BAD_REQUEST,
-            axum::Json(serde_json::json!({"error": error_detail(locale, &e)})),
-        )
-            .into_response(),
+        Err(e) if json => json_failure(locale, &e),
         Ok(None) => saved_redirect(&selection, &query, &id, "skills-updated", "metadata-saved"),
         Err(e) => failure(locale, e),
     }
@@ -590,8 +622,8 @@ async fn check_update(
     let task = crate::update::check;
     match tokio::task::spawn_blocking(task).await {
         Ok(Ok(info)) => axum::Json(info).into_response(),
-        Ok(Err(error)) => update_failure(error.to_string()),
-        Err(error) => update_failure(error.to_string()),
+        Ok(Err(error)) => update_failure(locale, error.to_string()),
+        Err(error) => update_failure(locale, error.to_string()),
     }
 }
 /// 更新操作は画面のJavaScriptだけが呼ぶため、トークン不一致もJSONで返す。
@@ -611,10 +643,11 @@ fn update_csrf_error(locale: Locale, state: &AppState, token: &str) -> Option<Re
             .into_response()
     })
 }
-fn update_failure(message: String) -> Response {
+fn update_failure(locale: Locale, message: String) -> Response {
+    let text = errors::describe(locale, &message);
     (
         StatusCode::BAD_GATEWAY,
-        axum::Json(serde_json::json!({"error": message})),
+        axum::Json(serde_json::json!({"error": text.summary, "detail": text.detail})),
     )
         .into_response()
 }
@@ -640,8 +673,8 @@ async fn install_update(
             state.shutdown.notify_one();
             axum::Json(serde_json::json!({"restarting": true})).into_response()
         }
-        Ok(Err(error)) => update_failure(error.to_string()),
-        Err(error) => update_failure(error.to_string()),
+        Ok(Err(error)) => update_failure(locale, error.to_string()),
+        Err(error) => update_failure(locale, error.to_string()),
     }
 }
 #[derive(Deserialize)]
@@ -694,21 +727,35 @@ fn render(locale: Locale, t: impl Template) -> Response {
 struct ErrorPage<'a> {
     locale: Locale,
     message: &'a str,
+    /// 要約と違うときの原文。
+    message_detail: Option<String>,
     not_found: bool,
 }
 fn error(locale: Locale, status: StatusCode, key: &str) -> Response {
-    error_page(locale, status, locale.text(key))
+    error_page(locale, status, locale.text(key), None)
 }
-fn error_page(locale: Locale, status: StatusCode, message: &str) -> Response {
-    error_page_with(locale, status, message, false)
+fn error_page(
+    locale: Locale,
+    status: StatusCode,
+    message: &str,
+    detail: Option<String>,
+) -> Response {
+    error_page_with(locale, status, message, detail, false)
 }
-fn error_page_with(locale: Locale, status: StatusCode, message: &str, not_found: bool) -> Response {
+fn error_page_with(
+    locale: Locale,
+    status: StatusCode,
+    message: &str,
+    message_detail: Option<String>,
+    not_found: bool,
+) -> Response {
     (
         status,
         Html(
             ErrorPage {
                 locale,
                 message,
+                message_detail,
                 not_found,
             }
             .render()
@@ -728,6 +775,19 @@ fn csrf_error(locale: Locale, state: &AppState, token: &str) -> Option<Response>
         ))
     }
 }
+/// 画面の非同期要求には、更新操作と同じJSONで再読み込みを案内する。通常のフォーム送信はHTMLのまま。
+fn request_csrf_error(
+    locale: Locale,
+    state: &AppState,
+    headers: &HeaderMap,
+    token: &str,
+) -> Option<Response> {
+    if wants_json(headers) {
+        update_csrf_error(locale, state, token)
+    } else {
+        csrf_error(locale, state, token)
+    }
+}
 /// 対象のスキルがDBにない（IDが変わった・フォルダーが外された）場合の判定。
 fn is_skill_not_found(e: &anyhow::Error) -> bool {
     e.chain()
@@ -736,7 +796,7 @@ fn is_skill_not_found(e: &anyhow::Error) -> bool {
 /// 画面の取得（GET）で対象が無いときだけ404にする。操作（POST）の失敗は従来どおり400。
 fn lookup_failure(locale: Locale, e: anyhow::Error) -> Response {
     if is_skill_not_found(&e) {
-        return error_page_with(locale, StatusCode::NOT_FOUND, "", true);
+        return error_page_with(locale, StatusCode::NOT_FOUND, "", None, true);
     }
     failure(locale, e)
 }
@@ -749,35 +809,64 @@ const SOURCE_NOT_FOUND: &str =
     "この取得元（フォルダー）は見つかりません。外されたか、別の操作で変更された可能性があります。";
 fn failure(locale: Locale, e: anyhow::Error) -> Response {
     if is_skill_not_found(&e) {
-        return error_page_with(locale, StatusCode::BAD_REQUEST, "", true);
+        return error_page_with(locale, StatusCode::BAD_REQUEST, "", None, true);
     }
     if is_source_not_found(&e) {
         return error(locale, StatusCode::BAD_REQUEST, SOURCE_NOT_FOUND);
     }
-    error_page(
-        locale,
-        StatusCode::BAD_REQUEST,
-        &with_detail(locale, "操作できませんでした: {detail}", e),
-    )
+    let (message, detail) = with_detail(locale, "操作できませんでした: {detail}", e);
+    error_page(locale, StatusCode::BAD_REQUEST, &message, detail)
 }
-fn with_detail(locale: Locale, key: &str, error: anyhow::Error) -> String {
-    let detail = error_detail(locale, &error);
-    locale.format(key, &[("detail", detail.as_str())])
+/// (要約を入れた文, 要約と違うときの原文) を返す。
+fn with_detail(locale: Locale, key: &str, error: anyhow::Error) -> (String, Option<String>) {
+    with_summary(locale, key, error_detail(locale, &error))
+}
+/// 文の中で句点が続く位置へ差し込むときは、要約の末尾の句点を落とす。
+fn with_summary(locale: Locale, key: &str, text: ErrorText) -> (String, Option<String>) {
+    let template = locale.text(key);
+    let summary = if template.contains("{detail}。") || template.contains("{detail}.") {
+        text.summary.trim_end_matches(['。', '.'])
+    } else {
+        text.summary.as_str()
+    };
+    (locale.format(key, &[("detail", summary)]), text.detail)
 }
 /// 画面とJSONで共通の、利用者向けの失敗理由。
-fn error_detail(locale: Locale, error: &anyhow::Error) -> String {
+fn error_detail(locale: Locale, error: &anyhow::Error) -> ErrorText {
+    let known = |key: &str| ErrorText {
+        summary: locale.text(key).to_owned(),
+        detail: None,
+    };
     // 対象のスキルがない場合は、内部の英語文言（DBの「Query returned no rows」）を出さない。
     if is_skill_not_found(error) {
-        locale
-            .text("このスキルは見つかりません。再スキャンでIDが変わったか、フォルダーが外された可能性があります。")
-            .to_owned()
+        known(
+            "このスキルは見つかりません。再スキャンでIDが変わったか、フォルダーが外された可能性があります。",
+        )
     } else if is_source_not_found(error) {
-        locale.text(SOURCE_NOT_FOUND).to_owned()
+        known(SOURCE_NOT_FOUND)
     } else {
-        let detail = format!("{error:#}");
-        // ライブラリが返す定型文は辞書に訳がある。辞書にない技術的な詳細は原文のまま入れる。
-        locale.text(&detail).to_owned()
+        errors::describe(locale, &format!("{error:#}"))
     }
+}
+/// 画面の非同期保存へ返す失敗。
+fn json_failure(locale: Locale, error: &anyhow::Error) -> Response {
+    let text = error_detail(locale, error);
+    (
+        StatusCode::BAD_REQUEST,
+        axum::Json(serde_json::json!({"error": text.summary, "detail": text.detail})),
+    )
+        .into_response()
+}
+/// `CURRENT_TIMESTAMP` の形（UTC）の時刻を `<time datetime>` の値にする。他の形は `None`。
+fn utc_datetime(value: &str) -> Option<String> {
+    let shape = value.len() == 19
+        && value.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            10 => b == b' ',
+            13 | 16 => b == b':',
+            _ => b.is_ascii_digit(),
+        });
+    shape.then(|| format!("{}Z", value.replacen(' ', "T", 1)))
 }
 fn encoded(s: &str) -> String {
     let mut result = String::with_capacity(s.len());
@@ -814,11 +903,59 @@ struct Notice {
     indexed: usize,
     errors: usize,
     missing: usize,
-    updated: usize,
+    updated: Option<usize>,
     skipped: usize,
+    /// 一括変更の取り消し記録のID。
+    undo: String,
+    restored: usize,
+    kept: usize,
+}
+/// 期限切れの取り消しは警告として出す。
+const UNDO_EXPIRED: &str = "bulk-undo-expired";
+/// 一括変更で指定した内容を、通知用の1行にする。
+fn change_list(locale: Locale, record: &BulkRecord) -> String {
+    let mut parts = Vec::new();
+    match record.published {
+        Some(true) => parts.push(locale.text("公開にする").to_owned()),
+        Some(false) => parts.push(locale.text("非公開にする").to_owned()),
+        None => {}
+    }
+    if !record.add_tags.is_empty() {
+        parts.push(locale.format(
+            "タグを追加: {tags}",
+            &[("tags", &record.add_tags.join(", "))],
+        ));
+    }
+    if let Some(policy) = &record.codex {
+        parts.push(locale.text(mode_label(policy.mode_name())).to_owned());
+    }
+    parts.join(if locale.language() == "ja" {
+        "、"
+    } else {
+        ", "
+    })
+}
+fn changed_text(locale: Locale, record: &BulkRecord) -> String {
+    locale.format(
+        "{count}件を変更しました: {changes}。",
+        &[
+            ("count", &record.changed().to_string()),
+            ("changes", &change_list(locale, record)),
+        ],
+    )
 }
 impl Notice {
-    fn text(&self, locale: Locale) -> String {
+    /// 取り消せる一括変更の通知なら、記録のIDを返す。
+    fn undo_id(&self) -> Option<uuid::Uuid> {
+        matches!(
+            self.message.as_str(),
+            "skills-updated" | "repositories-updated"
+        )
+        .then(|| uuid::Uuid::parse_str(&self.undo).ok())
+        .flatten()
+    }
+    fn text(&self, locale: Locale, record: Option<&BulkRecord>) -> String {
+        let count = |key: &str, value: usize| locale.format(key, &[("count", &value.to_string())]);
         let key = match self.message.as_str() {
             "codex-saved" => "呼び出し方式を保存しました。同期状態を確認してください。",
             "source-renamed" => "表示名を保存しました。",
@@ -826,7 +963,32 @@ impl Notice {
             "missing-forgotten" => {
                 "不在スキルの登録情報と履歴を削除しました。実ファイルは変更していません。"
             }
-            "skills-updated" => "選択したスキルを更新しました。",
+            "skills-updated" => match self.updated {
+                Some(updated) => {
+                    let mut text = match record {
+                        Some(record) => changed_text(locale, record),
+                        None => count("{count}件を変更しました。", updated),
+                    };
+                    if self.skipped > 0 {
+                        text.push_str(locale.separator());
+                        text.push_str(&count("{count}件は対象外でした。", self.skipped));
+                    }
+                    return text;
+                }
+                None => "選択したスキルを更新しました。",
+            },
+            "bulk-undone" => {
+                let mut text = count("{count}件を元に戻しました。", self.restored);
+                if self.kept > 0 {
+                    text.push_str(locale.separator());
+                    text.push_str(&count(
+                        "{count}件は後から変更されたか読み取れないため、戻していません。",
+                        self.kept,
+                    ));
+                }
+                return text;
+            }
+            UNDO_EXPIRED => "元に戻せる期間を過ぎました。",
             "content-saved" => "SKILL.md を保存しました。",
             "metadata-saved" => "管理情報を保存しました。",
             "history-restored" => "履歴から復元しました。",
@@ -845,14 +1007,22 @@ impl Notice {
                     "folder-relocated" => locale.text("フォルダーの場所を変更しました。"),
                     _ => return summary,
                 };
-                let separator = if locale.language() == "ja" { "" } else { " " };
-                return format!("{prefix}{separator}{summary}");
+                return format!("{prefix}{}{summary}", locale.separator());
             }
             "repositories-updated" => {
+                // 記録があるときは、適用した件数ではなく実際に変わった件数だけを示す。
+                if let Some(record) = record {
+                    let mut text = changed_text(locale, record);
+                    if self.skipped > 0 {
+                        text.push_str(locale.separator());
+                        text.push_str(&count("{count}件は対象外でした。", self.skipped));
+                    }
+                    return text;
+                }
                 return locale.format(
                     "取得元の一括設定: {updated}件更新、{skipped}件対象外。",
                     &[
-                        ("updated", &self.updated.to_string()),
+                        ("updated", &self.updated.unwrap_or_default().to_string()),
                         ("skipped", &self.skipped.to_string()),
                     ],
                 );
@@ -863,20 +1033,130 @@ impl Notice {
         locale.text(key).to_owned()
     }
 }
-/// サイドバーに並べる管理中フォルダー1件。
+/// 左の列に出すフォルダーの一覧（`templates/folder_nav.html`）。ライブラリと設定の画面で使う。
 ///
 /// フォルダー内にGitリポジトリなどの取得元が複数ある場合だけ、取得元を入れ子で示す。
 /// 以前は「ライブラリ（取得元）」と「フォルダー」を別画面にしていたが、
 /// ライブラリはフォルダーの中身そのものなので、1画面のツリーにまとめている。
-struct FolderView {
-    source: Source,
-    groups: Vec<RepositoryGroup>,
+struct FolderNav {
+    /// 全フォルダーの現在のスキル数（「すべてのスキル」の件数）。
+    total: usize,
+    /// 「すべてのスキル」を表示中か。
+    all_current: bool,
+    folders: Vec<FolderNavItem>,
 }
-impl FolderView {
-    /// 取得元を入れ子で表示するか。フォルダー全体が1つの個人スキル群なら省略する。
-    fn nested(&self) -> bool {
-        self.groups.len() > 1 || self.groups.iter().any(|g| !g.repository.is_empty())
+struct FolderNavItem {
+    url: String,
+    path: String,
+    name: String,
+    unavailable: bool,
+    error_count: usize,
+    skill_count: usize,
+    /// `aria-current` の値。表示中の一覧は `page`、表示中のスキルの所属は `location`。
+    current: Option<&'static str>,
+    /// 入れ子で示す取得元。フォルダー全体が1つの個人スキル群なら空。
+    groups: Vec<FolderNavGroup>,
+}
+struct FolderNavGroup {
+    url: String,
+    label: String,
+    /// 現在のファイル数。取得元を判定できないときはNone。
+    count: Option<usize>,
+    current: Option<&'static str>,
+}
+impl FolderNav {
+    /// `current` は表示中のフォルダーまたは取得元のURL。ライブラリ以外の画面ではNone。
+    fn new(
+        locale: Locale,
+        sources: &[Source],
+        groups: &[RepositoryGroup],
+        current: Option<&str>,
+    ) -> Self {
+        let folders = sources
+            .iter()
+            .map(|source| {
+                let own = groups
+                    .iter()
+                    .filter(|g| g.source == source.alias)
+                    .collect::<Vec<_>>();
+                let nested = own.len() > 1 || own.iter().any(|g| !g.repository.is_empty());
+                let url = folder_url(&source.alias);
+                FolderNavItem {
+                    current: (current == Some(url.as_str())).then_some("page"),
+                    url,
+                    path: display_path(&source.path),
+                    name: source.display_name.clone(),
+                    unavailable: source.unavailable,
+                    error_count: source.error_count,
+                    skill_count: source.skill_count,
+                    groups: own
+                        .into_iter()
+                        .filter(|_| nested)
+                        .map(|group| {
+                            let url = group_url(group);
+                            FolderNavGroup {
+                                // 未確認の取得元はフォルダーと同じURLなので、フォルダー側だけを選択中にする。
+                                current: (!group.unknown && current == Some(url.as_str()))
+                                    .then_some("page"),
+                                url,
+                                label: group_label(locale, sources, group),
+                                count: (!group.unknown).then(|| group.count - group.missing),
+                            }
+                        })
+                        .collect(),
+                }
+            })
+            .collect();
+        Self {
+            total: sources.iter().map(|s| s.skill_count).sum(),
+            all_current: false,
+            folders,
+        }
     }
+    /// 表示中のスキルの所属を、いちばん深い1項目だけに印を付けて示す。
+    /// 取得元を入れ子で示していなければフォルダーに付ける。
+    fn locate(&mut self, folder: &str, group: Option<&str>) {
+        let folder = folder_url(folder);
+        let Some(item) = self.folders.iter_mut().find(|item| item.url == folder) else {
+            return;
+        };
+        match item
+            .groups
+            .iter_mut()
+            .find(|nested| Some(nested.url.as_str()) == group && nested.url != folder)
+        {
+            Some(nested) => nested.current = Some("location"),
+            None => item.current = Some("location"),
+        }
+    }
+}
+fn group_url(group: &RepositoryGroup) -> String {
+    if group.unknown {
+        // 取得元を判定できないフォルダーは、警告と対処を示すフォルダー表示へ案内する。
+        return folder_url(&group.source);
+    }
+    repository_url(&group.source, &group.repository)
+}
+/// 取得元の表示名。リポジトリ外のスキルは「個人スキル」、フォルダー自体が
+/// リポジトリなら（`.`）フォルダーの表示名を使う。
+fn group_label(locale: Locale, sources: &[Source], group: &RepositoryGroup) -> String {
+    if group.unknown {
+        locale.text("取得元を確認できません").into()
+    } else if group.repository.is_empty() {
+        locale.text("個人スキル").into()
+    } else if group.repository == "." {
+        source_name(sources, &group.source)
+    } else {
+        group.repository.clone()
+    }
+}
+/// 識別子を付けない表示名。サイドバーと見出しで使う。
+fn source_name(sources: &[Source], alias: &str) -> String {
+    sources
+        .iter()
+        .find(|s| s.alias == alias)
+        .map(|s| s.display_name.clone())
+        .unwrap_or_else(|| alias.to_owned())
 }
 #[derive(Template)]
 #[template(path = "index.html")]
@@ -898,13 +1178,11 @@ struct IndexPage {
     automatic_only_clients: Vec<SkillClient>,
     current_query: String,
     sources: Vec<Source>,
-    folders: Vec<FolderView>,
+    folder_nav: FolderNav,
     /// 表示中のフォルダー。「すべてのスキル」ではNone。
     folder: Option<Source>,
     /// 表示中の取得元。フォルダー全体の表示ではNone。
     group: Option<RepositoryGroup>,
-    /// 全フォルダーの現在のスキル数（サイドバーの「すべて」の件数）。
-    total: usize,
     directory: DirectorySettings,
     /// 追加に失敗したときに入力欄へ戻すパス。
     add_path: String,
@@ -918,15 +1196,147 @@ struct IndexPage {
     unavailable_folders: Vec<UnavailableFolder>,
     codex: CodexSyncSettings,
     message: String,
+    /// 通知の要約と違うときの原文。
+    message_detail: Option<String>,
     /// 失敗の通知は警告として表示する。
     failed: bool,
+    /// 取り消せる一括変更の記録ID。
+    undo: Option<uuid::Uuid>,
+    /// 「MCP検索だけで使う」を選んでいる（同期先がない警告を出さない）。
+    search_only: bool,
+    /// 絞り込みの入力候補。
+    tag_options: Vec<String>,
+    category_options: Vec<String>,
     previous: String,
     next: String,
 }
 impl IndexPage {
+    /// 状態（エラー・不在）の一覧そのものではなく、条件で絞り込んだ一覧か（検索語は除く）。
+    fn narrowed(&self) -> bool {
+        !self.query.tag.is_empty()
+            || !self.query.category.is_empty()
+            || !self.query.policy.is_empty()
+            || !matches!(self.query.status.as_str(), "present" | "error" | "missing")
+            // フォルダー内の状態の絞り込みは、見出しのフォルダー名が指す全件と件数が違う。
+            || (self.folder.is_some() && self.query.status != "present")
+    }
+    /// 検索語・条件・フォルダーで対象を狭めているか。0件でも全体に該当がないとは言えない。
+    fn scoped(&self) -> bool {
+        !self.query.q.is_empty()
+            || !self.query.tag.is_empty()
+            || !self.query.category.is_empty()
+            || !self.query.policy.is_empty()
+            || !self.query.source.is_empty()
+            || self.folder.is_some()
+    }
+    fn filtered(&self) -> bool {
+        !self.query.q.is_empty() || self.narrowed() || self.query.status != "present"
+    }
+    /// 解除リンクを並べるための (条件名, 値, 解除するURL)。
+    fn conditions(&self) -> Vec<(&str, String, String)> {
+        let text = |key: &'static str| self.locale.text(key);
+        let status = match self.query.status.as_str() {
+            "all" => "すべて",
+            "published" => "公開",
+            "unpublished" => "非公開",
+            "error" => "エラー",
+            "duplicate" => "重複",
+            "missing" => "見つからない",
+            _ => "",
+        };
+        let policy = if self.query.policy.is_empty() {
+            ""
+        } else {
+            mode_label(&self.query.policy)
+        };
+        [
+            ("q", "検索", self.query.q.clone()),
+            ("tag", "タグ", self.query.tag.clone()),
+            ("category", "カテゴリ", self.query.category.clone()),
+            (
+                "status",
+                "状態",
+                if status.is_empty() {
+                    String::new()
+                } else {
+                    text(status).to_owned()
+                },
+            ),
+            (
+                "policy",
+                "呼び出し方式",
+                if policy.is_empty() {
+                    String::new()
+                } else {
+                    text(policy).to_owned()
+                },
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, _, value)| !value.is_empty())
+        .map(|(name, label, value)| (text(label), value, self.clear_url(name)))
+        .collect()
+    }
     /// 読み取りエラーがYAMLヘッダーの行を指しているとき、詳細画面の編集欄で選ぶ行番号。
-    fn error_line(&self, error: &str) -> Option<usize> {
-        crate::library::yaml_error_line(error)
+    fn error_range(&self, error: &str) -> Option<(usize, usize)> {
+        crate::library::yaml_error_range(error)
+    }
+    fn error_text(&self, error: &str) -> ErrorText {
+        errors::describe(self.locale, error)
+    }
+    fn utc_datetime(&self, value: &str) -> Option<String> {
+        utc_datetime(value)
+    }
+    /// 一覧の行に出すパス。名前の繰り返しになる部分は省き、残らなければ出さない。
+    fn path_hint<'a>(&self, skill: &'a SkillSummary) -> Option<&'a str> {
+        let path = skill.relative_path.as_str();
+        if skill.error.is_some() {
+            return Some(path);
+        }
+        let folder = path.strip_suffix("SKILL.md")?.trim_end_matches('/');
+        (!folder.is_empty() && folder != skill.name).then_some(folder)
+    }
+    /// 今の条件を保って1項目だけ置き換えた一覧のURL（先頭ページ）。
+    fn url_with(&self, change: impl FnOnce(&mut SearchQuery)) -> String {
+        let mut query = self.query.clone();
+        query.offset = 0;
+        change(&mut query);
+        repository_page_url(&self.selection, &query)
+    }
+    fn tag_url(&self, tag: &str) -> String {
+        self.url_with(|query| query.tag = tag.to_owned())
+    }
+    fn category_url(&self, category: &str) -> String {
+        self.url_with(|query| query.category = category.to_owned())
+    }
+    /// 条件を1つ解除するURL。`name` は `q`・`tag`・`category`・`status`・`policy`。
+    fn clear_url(&self, name: &str) -> String {
+        self.url_with(|query| match name {
+            "q" => query.q.clear(),
+            "tag" => query.tag.clear(),
+            "category" => query.category.clear(),
+            "status" => query.status = "present".into(),
+            "policy" => query.policy.clear(),
+            _ => {}
+        })
+    }
+    /// このページの先頭と末尾が何件目か（0件なら 0, 0）。
+    fn page_range(&self) -> (usize, usize) {
+        match self.results.skills.len() {
+            0 => (0, 0),
+            shown => (self.query.offset + 1, self.query.offset + shown),
+        }
+    }
+    /// 見出しに添える母数（表示中のフォルダー・取得元の現在のファイル数）。
+    fn scope_total(&self) -> Option<usize> {
+        if self.query.status != "present" {
+            return None;
+        }
+        Some(match (&self.group, &self.folder) {
+            (Some(group), _) => group.count - group.missing,
+            (None, Some(folder)) => folder.skill_count,
+            (None, None) => self.folder_nav.total,
+        })
     }
     /// 一覧の行に出す呼び出しコマンド（クライアント名, コマンド）。
     /// 使い方が「検索のみ」の行も返し、表示の切替は画面側（`data-command-visible`）で行う。
@@ -941,18 +1351,14 @@ impl IndexPage {
         let Some(Some(policy)) = self.policies.get(id) else {
             return "";
         };
-        policy_mode_name(policy)
+        policy.mode_name()
     }
     fn group_value(&self, group: &RepositoryGroup) -> String {
         serde_json::json!({"repository_source": group.source, "repository": group.repository})
             .to_string()
     }
     fn group_url(&self, group: &RepositoryGroup) -> String {
-        if group.unknown {
-            // 取得元を判定できないフォルダーは、警告と対処を示すフォルダー表示へ案内する。
-            return folder_url(&group.source);
-        }
-        repository_url(&group.source, &group.repository)
+        group_url(group)
     }
     fn folder_url(&self, alias: &str) -> String {
         folder_url(alias)
@@ -961,40 +1367,14 @@ impl IndexPage {
     fn new_skill_url(&self, alias: &str) -> String {
         format!("/skills/new?source={}", encoded(alias))
     }
-    /// 取得元の表示名。リポジトリ外のスキルは「個人スキル」、フォルダー自体が
-    /// リポジトリなら（`.`）フォルダーの表示名を使う。
     fn group_label(&self, group: &RepositoryGroup) -> String {
-        if group.unknown {
-            self.locale.text("取得元を確認できません").into()
-        } else if group.repository.is_empty() {
-            self.locale.text("個人スキル").into()
-        } else if group.repository == "." {
-            self.source_name(&group.source)
-        } else {
-            group.repository.clone()
-        }
-    }
-    fn is_current_group(&self, group: &RepositoryGroup) -> bool {
-        self.group.as_ref().is_some_and(|current| {
-            current.source == group.source && current.repository == group.repository
-        })
-    }
-    fn is_current_folder(&self, alias: &str) -> bool {
-        self.group.is_none() && self.folder.as_ref().is_some_and(|f| f.alias == alias)
+        group_label(self.locale, &self.sources, group)
     }
     fn source_label(&self, alias: &str) -> String {
         self.sources
             .iter()
             .find(|s| s.alias == alias)
             .map(Source::label)
-            .unwrap_or_else(|| alias.to_owned())
-    }
-    /// 識別子を付けない表示名。サイドバーと見出しで使う。
-    fn source_name(&self, alias: &str) -> String {
-        self.sources
-            .iter()
-            .find(|s| s.alias == alias)
-            .map(|s| s.display_name.clone())
             .unwrap_or_else(|| alias.to_owned())
     }
     fn display_path(&self, path: impl AsRef<str>) -> String {
@@ -1044,9 +1424,14 @@ fn repository_url(source: &str, repository: &str) -> String {
 /// 取得元を選んでいる場合は従来の `repository_source` 形式、フォルダー全体や
 /// 「すべてのスキル」では `source` だけで絞り込む形式にする。
 fn repository_page_url(selection: &RepositorySelection, query: &SearchQuery) -> String {
+    let policy = if query.policy.is_empty() {
+        String::new()
+    } else {
+        format!("&policy={}", encoded(&query.policy))
+    };
     if selection.repository_source.is_empty() {
         return format!(
-            "/?q={}&source={}&tag={}&category={}&status={}&offset={}",
+            "/?q={}&source={}&tag={}&category={}&status={}&offset={}{policy}",
             encoded(&query.q),
             encoded(&query.source),
             encoded(&query.tag),
@@ -1055,7 +1440,7 @@ fn repository_page_url(selection: &RepositorySelection, query: &SearchQuery) -> 
             query.offset,
         );
     }
-    format!(
+    let page = format!(
         "/?repository_source={}&repository={}&q={}&source={}&tag={}&category={}&status={}&offset={}",
         encoded(&selection.repository_source),
         encoded(&selection.repository),
@@ -1065,11 +1450,14 @@ fn repository_page_url(selection: &RepositorySelection, query: &SearchQuery) -> 
         encoded(&query.category),
         encoded(&query.status),
         query.offset,
-    )
+    );
+    page + &policy
 }
-/// 一覧画面へ戻すフォームの入力値。失敗時に入力をやり直さずに済むよう保持する。
+/// 一覧画面へ戻すフォームの入力値と通知の付属情報。失敗時に入力をやり直さずに済むよう保持する。
 #[derive(Default)]
 struct LibraryForms {
+    message_detail: Option<String>,
+    undo: Option<uuid::Uuid>,
     add_path: String,
     directory_draft: Option<String>,
     relocate_draft: Option<String>,
@@ -1081,15 +1469,21 @@ async fn index(
     Query(selection): Query<RepositorySelection>,
     Query(notice): Query<Notice>,
 ) -> Response {
-    let message = notice.text(locale);
+    let undo = notice
+        .undo_id()
+        .and_then(|id| state.bulk_undo.get(id).map(|record| (id, record)));
+    let message = notice.text(locale, undo.as_ref().map(|(_, record)| record.as_ref()));
     library_page(
         locale,
         &state,
         query,
         selection,
         message,
-        false,
-        LibraryForms::default(),
+        notice.message == UNDO_EXPIRED,
+        LibraryForms {
+            undo: undo.map(|(id, _)| id),
+            ..Default::default()
+        },
     )
     .await
 }
@@ -1106,19 +1500,30 @@ async fn library_page(
         query.status = "present".into();
     }
     query.limit = 50;
+    if CodexSkillPolicy::from_mode(&query.policy).is_none() {
+        query.policy.clear();
+    }
     if !selection.repository_source.is_empty() {
         query.source = selection.repository_source.clone();
     }
-    let q = query.clone();
+    let mut q = query.clone();
     let scope = selection.clone();
     match state
         .run(move |lib| {
             let (groups, error_count) = lib.repository_groups_with_error_count()?;
-            let results = if scope.repository_source.is_empty() {
-                lib.search(q, false)?
-            } else {
-                lib.search_repository_with_groups(q, scope, &groups)?
+            let search = |q: SearchQuery| {
+                if scope.repository_source.is_empty() {
+                    lib.search(q, false)
+                } else {
+                    lib.search_repository_with_groups(q, scope.clone(), &groups)
+                }
             };
+            let mut results = search(q.clone())?;
+            // 一括変更や取り消しで件数が減り、ページが範囲外になったら最終ページを出す。
+            if results.total > 0 && q.offset >= results.total {
+                q.offset = (results.total - 1) / q.limit * q.limit;
+                results = search(q.clone())?;
+            }
             let ids = results
                 .skills
                 .iter()
@@ -1127,7 +1532,7 @@ async fn library_page(
             let policies = lib.codex_policies(&ids)?;
             let commands = (lib.skill_commands(&ids)?, lib.enabled_clients()?);
             Ok((
-                results,
+                (results, q.offset),
                 groups,
                 policies,
                 commands,
@@ -1135,20 +1540,24 @@ async fn library_page(
                 lib.sync_summary()?,
                 error_count,
                 lib.directory_settings()?,
+                (lib.search_only()?, lib.facets()?),
             ))
         })
         .await
     {
         Ok((
-            results,
+            (results, offset),
             groups,
             policies,
             (commands, clients),
             sources,
-            codex,
+            mut codex,
             error_count,
             directory,
+            (search_only, (tag_options, category_options)),
         )) => {
+            codex.last_error = errors::sync_error(locale, &codex.last_error);
+            query.offset = offset;
             let automatic_only_clients = clients
                 .iter()
                 .copied()
@@ -1186,18 +1595,12 @@ async fn library_page(
                         && g.repository == selection.repository
                 })
                 .cloned();
-            let folders = sources
-                .iter()
-                .map(|source| FolderView {
-                    source: source.clone(),
-                    groups: groups
-                        .iter()
-                        .filter(|g| g.source == source.alias)
-                        .cloned()
-                        .collect(),
-                })
-                .collect();
-            let total = sources.iter().map(|s| s.skill_count).sum();
+            let current = group
+                .as_ref()
+                .map(group_url)
+                .or_else(|| folder.as_ref().map(|f| folder_url(&f.alias)));
+            let mut folder_nav = FolderNav::new(locale, &sources, &groups, current.as_deref());
+            folder_nav.all_current = folder.is_none() && query.status == "present";
             let relocate_editing = forms.relocate_draft.is_some();
             // 古い場所は入力の助けにならないため、失敗後の入力値だけを戻す。
             let relocate_path = forms.relocate_draft.unwrap_or_default();
@@ -1223,10 +1626,9 @@ async fn library_page(
                     automatic_only_clients,
                     current_query,
                     sources,
-                    folders,
+                    folder_nav,
                     folder,
                     group,
-                    total,
                     directory,
                     add_path: forms.add_path,
                     directory_path,
@@ -1236,7 +1638,12 @@ async fn library_page(
                     unavailable_folders,
                     codex,
                     message,
+                    message_detail: forms.message_detail,
                     failed,
+                    undo: forms.undo,
+                    search_only,
+                    tag_options,
+                    category_options,
                     previous,
                     next,
                 },
@@ -1314,6 +1721,11 @@ async fn set_directory(
                 .await
                 .map(|d| d.source_alias)
                 .unwrap_or_default();
+            let (message, message_detail) = folder_error_text(
+                locale,
+                "設定を変更できませんでした: {detail}。以前の設定は保持されています。",
+                error,
+            );
             library_page(
                 locale,
                 &state,
@@ -1322,13 +1734,10 @@ async fn set_directory(
                     ..Default::default()
                 },
                 RepositorySelection::default(),
-                folder_error_text(
-                    locale,
-                    "設定を変更できませんでした: {detail}。以前の設定は保持されています。",
-                    error,
-                ),
+                message,
                 true,
                 LibraryForms {
+                    message_detail,
                     directory_draft: Some(form.path.trim().to_owned()),
                     ..Default::default()
                 },
@@ -1349,8 +1758,12 @@ struct SourceForm {
     action: String,
 }
 /// フォルダー登録の失敗を、原因と対処が分かる翻訳済みの文言にする。
-fn folder_error_text(locale: Locale, fallback: &str, error: anyhow::Error) -> String {
-    match error.downcast_ref::<FolderError>() {
+fn folder_error_text(
+    locale: Locale,
+    fallback: &str,
+    error: anyhow::Error,
+) -> (String, Option<String>) {
+    let message = match error.downcast_ref::<FolderError>() {
         Some(FolderError::AlreadyRegistered { name }) => locale.format(
             "このフォルダーは「{name}」として管理中です。",
             &[("name", name)],
@@ -1366,8 +1779,9 @@ fn folder_error_text(locale: Locale, fallback: &str, error: anyhow::Error) -> St
         Some(FolderError::OverlapsData) => locale
             .text("Skilvellaのデータフォルダーと重なるフォルダーは追加できません。")
             .to_owned(),
-        None => with_detail(locale, fallback, error),
-    }
+        None => return with_detail(locale, fallback, error),
+    };
+    (message, None)
 }
 async fn add_source(
     Extension(locale): Extension<Locale>,
@@ -1404,14 +1818,17 @@ async fn add_source(
             redirect(&folder_url(&alias), &scan_notice("folder-added", report))
         }
         Err(e) => {
+            let (message, message_detail) =
+                folder_error_text(locale, "登録できませんでした: {detail}", e);
             library_page(
                 locale,
                 &state,
                 SearchQuery::default(),
                 RepositorySelection::default(),
-                folder_error_text(locale, "登録できませんでした: {detail}", e),
+                message,
                 true,
                 LibraryForms {
+                    message_detail,
                     add_path: f.path.trim().to_owned(),
                     ..Default::default()
                 },
@@ -1475,6 +1892,11 @@ async fn relocate_source(
             )
         }
         Err(error) => {
+            let (message, message_detail) = folder_error_text(
+                locale,
+                "場所を変更できませんでした: {detail}。以前の設定は保持されています。",
+                error,
+            );
             library_page(
                 locale,
                 &state,
@@ -1483,13 +1905,10 @@ async fn relocate_source(
                     ..Default::default()
                 },
                 RepositorySelection::default(),
-                folder_error_text(
-                    locale,
-                    "場所を変更できませんでした: {detail}。以前の設定は保持されています。",
-                    error,
-                ),
+                message,
                 true,
                 LibraryForms {
+                    message_detail,
                     relocate_draft: Some(form.path.trim().to_owned()),
                     ..Default::default()
                 },
@@ -1505,9 +1924,10 @@ async fn relocate_source(
 async fn pick_folder(
     Extension(locale): Extension<Locale>,
     State(state): State<AppState>,
+    headers: HeaderMap,
     Form(form): Form<Token>,
 ) -> Response {
-    if let Some(response) = csrf_error(locale, &state, &form.csrf) {
+    if let Some(response) = request_csrf_error(locale, &state, &headers, &form.csrf) {
         return response;
     }
     let title = locale.text("スキルフォルダーを選択").to_owned();
@@ -1607,6 +2027,11 @@ struct BulkForm {
     tags: String,
     #[serde(default)]
     codex_mode: String,
+    /// `all` なら `selected` ではなく、action の一覧条件に一致する全件を対象にする。
+    #[serde(default)]
+    scope: String,
+    /// `scope=all` のとき、画面に表示していた総数。
+    expected: Option<usize>,
 }
 #[derive(Deserialize)]
 struct ForgetMissingForm {
@@ -1615,11 +2040,15 @@ struct ForgetMissingForm {
     #[serde(flatten)]
     selection: RepositorySelection,
     #[serde(default)]
+    source: String,
+    #[serde(default)]
     q: String,
     #[serde(default)]
     tag: String,
     #[serde(default)]
     category: String,
+    #[serde(default)]
+    policy: String,
 }
 async fn forget_missing(
     Extension(locale): Extension<Locale>,
@@ -1634,6 +2063,8 @@ async fn forget_missing(
         q: f.q,
         tag: f.tag,
         category: f.category,
+        source: f.source.clone(),
+        policy: f.policy,
         ..Default::default()
     };
     match state
@@ -1641,10 +2072,12 @@ async fn forget_missing(
         .await
     {
         Ok(_) => {
-            let target = format!(
-                "{}&status=missing",
+            let list = if f.selection.repository_source.is_empty() && !f.source.is_empty() {
+                folder_url(&f.source)
+            } else {
                 repository_url(&f.selection.repository_source, &f.selection.repository)
-            );
+            };
+            let target = format!("{list}&status=missing");
             Redirect::to(&format!("{target}&message=missing-forgotten")).into_response()
         }
         Err(e) => failure(locale, e),
@@ -1653,7 +2086,7 @@ async fn forget_missing(
 fn bulk_settings(
     published: &str,
     mode: &str,
-) -> Result<(Option<bool>, Option<crate::model::CodexSkillPolicy>), &'static str> {
+) -> Result<(Option<bool>, Option<CodexSkillPolicy>), &'static str> {
     let published = match published {
         "true" => Some(true),
         "false" => Some(false),
@@ -1663,14 +2096,18 @@ fn bulk_settings(
     let codex = if mode.is_empty() {
         None
     } else {
-        Some(codex_mode(mode).ok_or("呼び出し方式を選択してください。")?)
+        Some(CodexSkillPolicy::from_mode(mode).ok_or("呼び出し方式を選択してください。")?)
     };
     Ok((published, codex))
 }
 
+/// 一覧の一括変更。action の一覧条件があれば同じ一覧へ戻り、取り消しのボタンを出す。
 async fn bulk(
     Extension(locale): Extension<Locale>,
     State(state): State<AppState>,
+    RawQuery(raw): RawQuery,
+    Query(query): Query<SearchQuery>,
+    Query(list): Query<RepositorySelection>,
     Form(f): Form<BulkForm>,
 ) -> Response {
     if let Some(r) = csrf_error(locale, &state, &f.csrf) {
@@ -1682,7 +2119,21 @@ async fn bulk(
         .filter(|s| !s.is_empty())
         .map(String::from)
         .collect();
-    if ids.is_empty() {
+    let listed = raw.as_deref().is_some_and(|raw| !raw.is_empty());
+    let all = f.scope == "all";
+    // 全件指定は条件を action から取るため、条件のない送信では対象を決めない。
+    let expected = match (all, f.expected) {
+        (true, Some(expected)) if listed => Some(expected),
+        (false, _) if f.scope.is_empty() => None,
+        _ => {
+            return error(
+                locale,
+                StatusCode::BAD_REQUEST,
+                "対象件数が変わりました。再読み込みしてください。",
+            );
+        }
+    };
+    if expected.is_none() && ids.is_empty() {
         return error(
             locale,
             StatusCode::BAD_REQUEST,
@@ -1701,11 +2152,79 @@ async fn bulk(
             "変更する公開状態・追加タグ・呼び出し方式のいずれかを指定してください。",
         );
     }
+    let operation = uuid::Uuid::new_v4();
+    let records = state.bulk_undo.clone();
+    let (q, scope) = (query.clone(), list.clone());
     match state
-        .run_mut(move |lib| lib.bulk_settings(&ids, published, &add_tags, codex))
+        .run_mut(move |lib| {
+            let (record, skipped) = match expected {
+                Some(expected) => {
+                    lib.bulk_matching(q, scope, expected, published, &add_tags, codex)?
+                }
+                None => (
+                    lib.bulk_settings_recorded(&ids, published, &add_tags, codex)?,
+                    0,
+                ),
+            };
+            let updated = record.changed();
+            records.insert(operation, record);
+            Ok((updated, skipped))
+        })
         .await
     {
+        Ok((updated, skipped)) if listed => Redirect::to(&format!(
+            "{}&message=skills-updated&updated={updated}&skipped={skipped}&undo={operation}",
+            repository_page_url(&list, &query)
+        ))
+        .into_response(),
         Ok(_) => repository_redirect(&f.selection, &f.source, "skills-updated"),
+        Err(e) => failure(locale, e),
+    }
+}
+#[derive(Deserialize)]
+struct UndoForm {
+    csrf: String,
+    operation: String,
+}
+/// 直前の一括変更を元に戻す。期限切れ・二重送信・再起動後は記録がない扱いにする。
+async fn undo_bulk(
+    Extension(locale): Extension<Locale>,
+    State(state): State<AppState>,
+    RawQuery(raw): RawQuery,
+    Query(query): Query<SearchQuery>,
+    Query(list): Query<RepositorySelection>,
+    Form(f): Form<UndoForm>,
+) -> Response {
+    if let Some(r) = csrf_error(locale, &state, &f.csrf) {
+        return r;
+    }
+    let records = state.bulk_undo.clone();
+    let result = match uuid::Uuid::parse_str(&f.operation) {
+        Ok(id) => {
+            state
+                .run_mut(move |lib| {
+                    let Some(entry) = records.take(id) else {
+                        return Ok(None);
+                    };
+                    match lib.undo_bulk(&entry.2) {
+                        Ok(counts) => Ok(Some(counts)),
+                        Err(e) => {
+                            records.put_back(entry);
+                            Err(e)
+                        }
+                    }
+                })
+                .await
+        }
+        Err(_) => Ok(None),
+    };
+    let target = list_url(raw.as_deref(), &list, &query);
+    match result {
+        Ok(Some((restored, kept))) => redirect(
+            &target,
+            &format!("bulk-undone&restored={restored}&kept={kept}"),
+        ),
+        Ok(None) => redirect(&target, UNDO_EXPIRED),
         Err(e) => failure(locale, e),
     }
 }
@@ -1787,13 +2306,20 @@ async fn repository_bulk(
             "変更する公開状態・呼び出し方式を指定してください。",
         );
     }
+    let operation = uuid::Uuid::new_v4();
+    let records = state.bulk_undo.clone();
     match state
-        .run_mut(move |lib| lib.bulk_repository_settings(&selections, published, codex))
+        .run_mut(move |lib| {
+            let (updated, skipped, record) =
+                lib.bulk_repository_settings_recorded(&selections, published, codex)?;
+            records.insert(operation, record);
+            Ok((updated, skipped))
+        })
         .await
     {
         Ok((updated, skipped)) => redirect(
             "/",
-            &format!("repositories-updated&updated={updated}&skipped={skipped}"),
+            &format!("repositories-updated&updated={updated}&skipped={skipped}&undo={operation}"),
         ),
         Err(e) => failure(locale, e),
     }
@@ -1853,15 +2379,37 @@ struct DetailPage {
     preview: String,
     tag_text: String,
     message: String,
+    /// 通知の要約と違うときの原文。
+    message_detail: Option<String>,
     dirty: bool,
+    /// 左列のフォルダー一覧（所属に `aria-current="location"`）。
+    folder_nav: FolderNav,
+    /// パンくずに出すフォルダー名と、取得元を確認できるときの取得元名。
+    folder_name: String,
+    origin_label: Option<String>,
 }
 impl DetailPage {
-    /// 読み取りエラーがYAMLヘッダーの行を指しているとき、編集欄で選ぶ行番号。
-    fn error_line(&self, error: &str) -> Option<usize> {
-        crate::library::yaml_error_line(error)
+    /// フォルダーと別の名前の取得元。同じ名前ならパンくずを1段にする。
+    fn separate_origin(&self) -> Option<&str> {
+        self.origin_label
+            .as_deref()
+            .filter(|origin| *origin != self.folder_name)
+    }
+    fn folder_url(&self) -> String {
+        folder_url(&self.detail.summary.source)
+    }
+    /// 読み取りエラーがYAMLヘッダーの行を指しているとき、編集欄で選ぶ行の範囲。
+    fn error_range(&self, error: &str) -> Option<(usize, usize)> {
+        crate::library::yaml_error_range(error)
+    }
+    fn error_text(&self, error: &str) -> ErrorText {
+        errors::describe(self.locale, error)
+    }
+    fn utc_datetime(&self, value: &str) -> Option<String> {
+        utc_datetime(value)
     }
     fn policy_mode(&self) -> &'static str {
-        policy_mode_name(&self.detail.codex_policy)
+        self.detail.codex_policy.mode_name()
     }
     /// 履歴の理由IDを表示名にする。未知の値は保存された文字列をそのまま表示する。
     fn history_reason<'a>(&self, reason: &'a str) -> &'a str {
@@ -1878,7 +2426,7 @@ async fn detail(
     Path(id): Path<String>,
     Query(n): Query<Notice>,
 ) -> Response {
-    detail_page(locale, &state, id, n.text(locale), None).await
+    detail_page(locale, &state, id, (n.text(locale, None), None), None).await
 }
 #[derive(Template)]
 #[template(path = "draft.html")]
@@ -1889,12 +2437,13 @@ struct DraftPage {
     content: String,
     revision: String,
     message: String,
+    message_detail: Option<String>,
 }
 async fn detail_page(
     locale: Locale,
     state: &AppState,
     id: String,
-    message: String,
+    (message, message_detail): (String, Option<String>),
     draft: Option<(String, String)>,
 ) -> Response {
     let key = id.clone();
@@ -1902,14 +2451,28 @@ async fn detail_page(
         .run(move |lib| {
             let detail = lib.detail(&key, false)?;
             let source_label = lib.source_label(&detail.summary.source)?;
-            let (library_url, repository_link) = match lib.repository_selection(&detail.summary) {
-                Ok(selection) => (
+            let groups = lib.saved_repository_groups()?;
+            let selection = Library::repository_selection_in(&groups, &detail.summary);
+            let (library_url, repository_link) = match &selection {
+                Some(selection) => (
                     repository_url(&selection.repository_source, &selection.repository),
                     lib.repository_url(&selection.repository_source, &selection.repository),
                 ),
-                Err(_) => (folder_url(&detail.summary.source), None),
+                None => (folder_url(&detail.summary.source), None),
             };
-            let codex = lib.sync_summary()?;
+            let sources = lib.source_rows()?;
+            let group = selection.as_ref().and_then(|selection| {
+                groups.iter().find(|group| {
+                    group.source == selection.repository_source
+                        && group.repository == selection.repository
+                })
+            });
+            let origin_label = group.map(|group| group_label(locale, &sources, group));
+            let mut folder_nav = FolderNav::new(locale, &sources, &groups, None);
+            folder_nav.locate(&detail.summary.source, group.map(group_url).as_deref());
+            let folder_name = source_name(&sources, &detail.summary.source);
+            let mut codex = lib.sync_summary()?;
+            codex.last_error = errors::sync_error(locale, &codex.last_error);
             let clients = lib.enabled_clients()?;
             let names = lib.skill_commands(std::slice::from_ref(&key))?;
             let policy = &detail.codex_policy;
@@ -1940,7 +2503,8 @@ async fn detail_page(
                 subcommands,
                 !clients.is_empty(),
                 automatic_only_hidden,
-                unavailable_folders(&lib.source_rows()?),
+                unavailable_folders(&sources),
+                (folder_nav, folder_name, origin_label),
             ))
         })
         .await
@@ -1956,6 +2520,7 @@ async fn detail_page(
             clients_enabled,
             automatic_only_hidden,
             unavailable_folders,
+            (folder_nav, folder_name, origin_label),
         )) => {
             let dirty = draft.is_some();
             if let Some((content, revision)) = draft {
@@ -1982,25 +2547,35 @@ async fn detail_page(
                     preview,
                     tag_text,
                     message,
+                    message_detail,
                     dirty,
+                    folder_nav,
+                    folder_name,
+                    origin_label,
                 },
             )
         }
         Err(e) => match draft {
-            Some((content, revision)) => render(
-                locale,
-                DraftPage {
+            Some((content, revision)) => {
+                let (latest, latest_detail) =
+                    with_detail(locale, "最新内容の取得にも失敗しました: {detail}", e);
+                let details = [message_detail, latest_detail]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>();
+                render(
                     locale,
-                    csrf: state.csrf.to_string(),
-                    id,
-                    content,
-                    revision,
-                    message: format!(
-                        "{message} {}",
-                        with_detail(locale, "最新内容の取得にも失敗しました: {detail}", e)
-                    ),
-                },
-            ),
+                    DraftPage {
+                        locale,
+                        csrf: state.csrf.to_string(),
+                        id,
+                        content,
+                        revision,
+                        message: format!("{message} {latest}"),
+                        message_detail: (!details.is_empty()).then(|| details.join(" / ")),
+                    },
+                )
+            }
             None => lookup_failure(locale, e),
         },
     }
@@ -2027,7 +2602,7 @@ async fn save(
         Ok(_) => redirect(&format!("/skills/{}", encoded(&id)), "content-saved"),
         Err(e) => detail_page(
             locale, &state, id,
-            with_detail(locale, "保存できませんでした: {detail}。下書きは下の編集欄に保持しています。競合時は下書きをコピーしてから「最新版を開く」で最新内容へ統合してください。", e),
+            with_summary(locale, "保存できませんでした: {detail}。下書きは下の編集欄に保持しています。競合時は下書きをコピーしてから「最新版を開く」で最新内容へ統合してください。", errors::keep_draft(locale, error_detail(locale, &e))),
             Some((f.content, f.revision)),
         ).await,
     }
@@ -2035,33 +2610,75 @@ async fn save(
 #[derive(Deserialize)]
 struct MetadataForm {
     csrf: String,
-    #[serde(default)]
-    tags: String,
-    #[serde(default)]
-    category: String,
-    #[serde(default)]
+    tags: Option<String>,
+    category: Option<String>,
     published: Option<String>,
+    /// `true` なら送られた項目だけを更新する（画面の非同期保存）。公開は `true` か `false` で送る。
+    /// 指定がなければフォーム全体の送信とみなし、チェックのない公開は非公開にする。
+    partial: Option<String>,
 }
+/// 管理情報（公開・カテゴリ・タグ）を保存する。
+///
+/// 画面の非同期保存はJSONで保存後の値を受け取り、JavaScriptなしの送信は詳細画面へ戻す。
 async fn metadata(
     Extension(locale): Extension<Locale>,
     State(state): State<AppState>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     Form(f): Form<MetadataForm>,
 ) -> Response {
-    if let Some(r) = csrf_error(locale, &state, &f.csrf) {
+    if let Some(r) = request_csrf_error(locale, &state, &headers, &f.csrf) {
         return r;
     }
+    let json = wants_json(&headers);
     let key = id.clone();
-    let value = SkillMetadata {
-        tags: tags(&f.tags),
-        category: f.category,
-        published: f.published.as_deref() == Some("true"),
+    let partial = f.partial.as_deref() == Some("true");
+    let published = match f.published.as_deref() {
+        Some("true") => Some(true),
+        Some("false") => Some(false),
+        _ => (!partial).then_some(false),
     };
-    match state
-        .run_mut(move |lib| lib.set_metadata(&key, value))
-        .await
-    {
-        Ok(_) => redirect(&format!("/skills/{}", encoded(&id)), "metadata-saved"),
+    // 全体の送信では、欠けた文字欄は空にする。
+    let names = f
+        .tags
+        .as_deref()
+        .map(tags)
+        .or_else(|| (!partial).then(Vec::new));
+    let category = f.category.or_else(|| (!partial).then(String::new));
+    let saved = state
+        .run_mut(move |lib| {
+            lib.update_metadata(&key, names.as_deref(), category.as_deref(), published)
+        })
+        .await;
+    let result = match saved {
+        Ok(()) if json => {
+            let key = id.clone();
+            state
+                .run(move |lib| {
+                    Ok((
+                        lib.stored_metadata(&key)?,
+                        lib.sync_summary()?,
+                        lib.search_only()?,
+                    ))
+                })
+                .await
+                .map(Some)
+        }
+        Ok(()) => Ok(None),
+        Err(e) => Err(e),
+    };
+    match result {
+        Ok(Some((metadata, sync, search_only))) => axum::Json(serde_json::json!({
+            "published": metadata.published,
+            "category": metadata.category,
+            "tags": metadata.tags,
+            "enabled": sync.enabled,
+            "last_error": errors::sync_error(locale, &sync.last_error),
+            "search_only": search_only,
+        }))
+        .into_response(),
+        Ok(None) => redirect(&format!("/skills/{}", encoded(&id)), "metadata-saved"),
+        Err(e) if json => json_failure(locale, &e),
         Err(e) => failure(locale, e),
     }
 }
@@ -2108,6 +2725,51 @@ struct NewPage {
     relative_dir: String,
     content: String,
     message: String,
+    /// 通知の要約と違うときの原文。
+    message_detail: Option<String>,
+    /// 失敗の原因の入力欄（`relative_dir`・`content`。見分けられなければ空）と、その理由。
+    invalid: &'static str,
+    invalid_reason: String,
+    folder_nav: FolderNav,
+}
+/// 作成の失敗を画面へ戻すときの表示内容。
+#[derive(Default)]
+struct CreateFailure {
+    message: String,
+    message_detail: Option<String>,
+    invalid: &'static str,
+    invalid_reason: String,
+}
+/// 作成の失敗の原因になった入力欄。
+fn create_invalid_field(raw: &str) -> &'static str {
+    const FOLDER: [&str; 10] = [
+        "Invalid relative path",
+        "Invalid Windows relative path",
+        "Path must stay within its source",
+        "Path is excluded from the library",
+        "Windows path aliases are forbidden",
+        "Parent traversal is forbidden",
+        "Path escapes source",
+        "Symbolic links are forbidden",
+        "Reparse points are forbidden",
+        "A skill already exists in this directory",
+    ];
+    const CONTENT: [&str; 6] = [
+        "SKILL.md must start with",
+        "Unclosed YAML frontmatter",
+        "Frontmatter ",
+        "Expected one YAML document",
+        "A skill with the same name",
+        "Content exceeds 2 MiB",
+    ];
+    if FOLDER.iter().any(|head| raw.starts_with(head)) {
+        "relative_dir"
+    } else if raw.starts_with("YAMLヘッダー") || CONTENT.iter().any(|head| raw.starts_with(head))
+    {
+        "content"
+    } else {
+        ""
+    }
 }
 /// 新規作成画面の初期値。フォルダー表示から開いた場合はそのフォルダーを選んでおく。
 #[derive(Deserialize, Default)]
@@ -2125,8 +2787,13 @@ async fn new_skill(
         &state,
         initial.source,
         String::new(),
-        "---\nname: new-skill\ndescription: スキルの用途\n---\n\n# 手順\n\n".into(),
-        String::new(),
+        // 訳文は YAML の値をそのまま書ける文にしている。
+        format!(
+            "---\nname: new-skill\ndescription: {}\n---\n\n# {}\n\n",
+            locale.text("スキルの用途"),
+            locale.text("手順")
+        ),
+        CreateFailure::default(),
     )
     .await
 }
@@ -2136,19 +2803,26 @@ async fn new_page(
     source: String,
     relative_dir: String,
     content: String,
-    message: String,
+    failure_view: CreateFailure,
 ) -> Response {
-    match state.run(|lib| lib.sources()).await {
-        Ok(sources) => render(
+    match state
+        .run(|lib| Ok((lib.source_rows()?, lib.saved_repository_groups()?)))
+        .await
+    {
+        Ok((sources, groups)) => render(
             locale,
             NewPage {
                 locale,
                 csrf: state.csrf.to_string(),
+                folder_nav: FolderNav::new(locale, &sources, &groups, None),
                 sources,
                 source,
                 relative_dir,
                 content,
-                message,
+                message: failure_view.message,
+                message_detail: failure_view.message_detail,
+                invalid: failure_view.invalid,
+                invalid_reason: failure_view.invalid_reason,
             },
         ),
         Err(e) => failure(locale, e),
@@ -2182,13 +2856,27 @@ async fn create(
             redirect(&format!("/skills/{}", encoded(&id)), "skill-created")
         }
         Err(e) => {
+            let invalid = create_invalid_field(&format!("{e:#}"));
+            let invalid_reason = if invalid.is_empty() {
+                String::new()
+            } else {
+                error_detail(locale, &e).summary
+            };
+            let (message, message_detail) =
+                with_detail(locale, "作成できませんでした: {detail}", e);
+            let failure_view = CreateFailure {
+                message,
+                message_detail,
+                invalid,
+                invalid_reason,
+            };
             new_page(
                 locale,
                 &state,
                 f.source,
                 relative_dir,
                 f.content,
-                with_detail(locale, "作成できませんでした: {detail}", e),
+                failure_view,
             )
             .await
         }
@@ -2208,13 +2896,17 @@ fn markdown(content: &str) -> String {
     options.extension.table = true;
     options.extension.strikethrough = true;
     options.extension.tasklist = true;
+    // 生HTMLと危険なURLは出力しない（クレートの既定に頼らない）。
+    options.render.r#unsafe = false;
     let root = parse_document(&arena, content, &options);
     for node in root.descendants() {
         let mut data = node.data.borrow_mut();
-        match &data.value {
+        match &mut data.value {
             NodeValue::Image(_) | NodeValue::Link(_) => {
                 data.value = NodeValue::Emph(NodeEmph::default())
             }
+            // 画面の h1 は画面名だけにするため、本文の見出しは1段下げる。
+            NodeValue::Heading(heading) => heading.level = (heading.level + 1).min(6),
             _ => {}
         }
     }
@@ -2232,12 +2924,14 @@ struct PreviewForm {
 async fn preview(
     Extension(locale): Extension<Locale>,
     State(state): State<AppState>,
+    headers: HeaderMap,
     Form(f): Form<PreviewForm>,
 ) -> Response {
-    if let Some(r) = csrf_error(locale, &state, &f.csrf) {
+    if let Some(r) = request_csrf_error(locale, &state, &headers, &f.csrf) {
         return r;
     }
-    if f.content.len() > 2 * 1024 * 1024 {
+    // 保存層と同じく、改行をLFにした長さで判定する。
+    if f.content.len() - f.content.matches("\r\n").count() > 2 * 1024 * 1024 {
         return error(
             locale,
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -2281,59 +2975,4 @@ async fn favicon() -> Response {
         crate::APP_ICON_ICO,
     )
         .into_response()
-}
-
-#[cfg(test)]
-mod tests {
-    /// 有効・生成済み・同期エラーありのクライアントは、検出されていなくても同期先を隠さない
-    /// （隠すと `targets=true` の保存で黙って無効化されるため）。状態の表は有効かエラーありだけ。
-    #[test]
-    fn active_clients_are_never_hidden() {
-        use crate::model::CodexSyncSettings;
-        let idle = CodexSyncSettings::default();
-        assert!(!super::client_shown(false, &idle));
-        assert!(super::client_shown(true, &idle));
-        assert!(!super::client_has_status(&idle));
-        let enabled = CodexSyncSettings {
-            enabled: true,
-            ..Default::default()
-        };
-        let exported = CodexSyncSettings {
-            exported: 2,
-            ..Default::default()
-        };
-        let failed = CodexSyncSettings {
-            last_error: "boom".into(),
-            ..Default::default()
-        };
-        for settings in [&enabled, &exported, &failed] {
-            assert!(super::client_shown(false, settings));
-        }
-        assert!(super::client_has_status(&enabled));
-        assert!(super::client_has_status(&failed));
-        assert!(!super::client_has_status(&exported));
-    }
-
-    /// 区切りは半角カンマ・全角カンマ・読点・改行で同じ結果になる。
-    #[test]
-    fn tags_split_on_all_separators() {
-        let expected = vec!["a", "b", "c", "d"];
-        assert_eq!(super::tags("a,b，c、d"), expected);
-        assert_eq!(
-            super::tags(
-                " a ,，b
- c、、d
-"
-            ),
-            expected
-        );
-        assert_eq!(super::tags("a，b，c，d"), expected);
-        assert!(
-            super::tags(
-                " ，、,
-"
-            )
-            .is_empty()
-        );
-    }
 }

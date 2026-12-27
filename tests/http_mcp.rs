@@ -657,7 +657,7 @@ async fn browser_management_and_mcp_share_publication_and_live_files() {
             ("csrf", &token),
             (
                 "content",
-                "---\nname: hidden-header\ndescription: hidden\n---\n# Visible body\n\n| a | b |\n|---|---|\n| 1 | 2 |\n",
+                "---\nname: hidden-header\ndescription: hidden\n---\n# Visible body\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n<script>alert(1)</script>\n\n<b onclick=x>raw</b>\n",
             ),
         ],
     )
@@ -672,6 +672,11 @@ async fn browser_management_and_mcp_share_publication_and_live_files() {
     );
     assert!(
         !preview.contains("hidden-header") && !preview.contains("<hr"),
+        "{preview}"
+    );
+    // 生HTMLはそのまま出さない。
+    assert!(
+        !preview.contains("<script") && !preview.contains("onclick"),
         "{preview}"
     );
     fs::write(
@@ -1052,4 +1057,156 @@ async fn list_publication_radio_saves_only_the_published_flag() {
             .summary
             .published
     );
+}
+
+#[tokio::test]
+async fn metadata_save_answers_json_and_mcp_search_omits_policy_counts() {
+    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(".work/test-http")
+        .join(uuid::Uuid::new_v4().to_string());
+    let source = base.join("skills");
+    fs::create_dir_all(source.join("good")).unwrap();
+    fs::write(
+        source.join("good/SKILL.md"),
+        "---\nname: good-skill\ndescription: Valid skill\n---\nbody\n",
+    )
+    .unwrap();
+    let library = Library::open(&base.join("data")).unwrap();
+    library.add_source("test", &source).unwrap();
+    let id = library.search(Default::default(), false).unwrap().skills[0]
+        .id
+        .clone();
+    let state = AppState::new(library);
+    let token = state.csrf.to_string();
+    let server = common::HttpServer::start(state.clone()).await;
+    let client = common::no_redirect_client();
+    let target = format!("{}/skills/{id}/metadata", server.base);
+    let post = |category: String| {
+        let body = common::encode_form(&[
+            ("csrf", token.as_str()),
+            ("category", category.as_str()),
+            ("tags", "one, two"),
+            ("published", "true"),
+        ]);
+        common::form_post(&client, &target)
+            .header("accept", "application/json")
+            .body(body)
+            .send()
+    };
+
+    let saved = post("kept".into()).await.unwrap();
+    assert_eq!(saved.status(), StatusCode::OK);
+    let saved = saved.json::<Value>().await.unwrap();
+    assert_eq!(saved["published"], true);
+    assert_eq!(saved["category"], "kept");
+    assert_eq!(saved["tags"], serde_json::json!(["one", "two"]));
+    let rejected = post("x".repeat(10_000)).await.unwrap();
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    assert!(rejected.json::<Value>().await.unwrap()["error"].is_string());
+    assert_eq!(
+        state.library.detail(&id, false).unwrap().summary.category,
+        "kept"
+    );
+
+    // 別の画面で非公開・カテゴリ変更をした後、古い画面がタグだけを保存しても元へ戻らない。
+    state
+        .library
+        .update_metadata(&id, None, Some("moved"), Some(false))
+        .unwrap();
+    let tags_only = common::form_post(&client, &target)
+        .header("accept", "application/json")
+        .body(common::encode_form(&[
+            ("csrf", token.as_str()),
+            ("partial", "true"),
+            ("tags", "three"),
+        ]))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tags_only.status(), StatusCode::OK);
+    let tags_only = tags_only.json::<Value>().await.unwrap();
+    assert_eq!(tags_only["published"], false);
+    assert_eq!(tags_only["category"], "moved");
+    assert_eq!(tags_only["tags"], serde_json::json!(["three"]));
+    // 区切りは半角カンマ・全角カンマ・読点・改行で、空の要素は捨てる。
+    for (input, expected) in [
+        (
+            " a ,，b\r\n c、、d\r\n",
+            serde_json::json!(["a", "b", "c", "d"]),
+        ),
+        (" ，、,\r\n ", serde_json::json!([])),
+    ] {
+        let response = common::form_post(&client, &target)
+            .header("accept", "application/json")
+            .body(common::encode_form(&[
+                ("csrf", token.as_str()),
+                ("partial", "true"),
+                ("tags", input),
+            ]))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["tags"],
+            expected,
+            "{input:?}"
+        );
+    }
+    post("kept".into()).await.unwrap();
+
+    let result = rpc(
+        &client,
+        &server.base,
+        1,
+        "tools/call",
+        serde_json::json!({"name": "search_skills", "arguments": {"query": ""}}),
+    )
+    .await
+    .to_string();
+    assert!(result.contains("good-skill"), "{result}");
+    assert!(!result.contains("policy_counts"), "{result}");
+}
+
+/// 改行がCRLFで届いても上限はLFにした長さで判定し、MCPのYAMLエラーは英語で返す。
+#[tokio::test]
+async fn crlf_bodies_fit_the_limit_and_mcp_yaml_errors_are_english() {
+    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(".work/test-http")
+        .join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir_all(base.join("skills/one")).unwrap();
+    let file = base.join("skills/one/SKILL.md");
+    fs::write(&file, "---\nname: one\ndescription: One\n---\nBody\n").unwrap();
+    let library = Library::open(&base.join("data")).unwrap();
+    library.add_source("local", &base.join("skills")).unwrap();
+    let id = library.search(Default::default(), true).unwrap().skills[0]
+        .id
+        .clone();
+    let state = AppState::new(library);
+    let token = state.csrf.to_string();
+    let server = common::HttpServer::start(state).await;
+    let client = common::no_redirect_client();
+    let preview = format!("{}/preview", server.base);
+    for (extra, status) in [(0, StatusCode::OK), (1, StatusCode::PAYLOAD_TOO_LARGE)] {
+        let content = "\r\n".repeat(2 * 1024 * 1024 + extra);
+        let response = common::post_form(
+            &client,
+            &preview,
+            &[("csrf", &token), ("content", &content)],
+        )
+        .await;
+        assert_eq!(response.status(), status, "{extra}");
+    }
+
+    fs::write(&file, "---\nname: [one\ndescription: One\n---\nBody\n").unwrap();
+    let result = rpc(
+        &client,
+        &server.base,
+        1,
+        "tools/call",
+        json!({"name":"load_skill","arguments":{"id":id}}),
+    )
+    .await;
+    let message = result["structuredContent"]["error"].as_str().unwrap();
+    assert!(message.starts_with("YAML header error"), "{message}");
+    assert!(message.is_ascii(), "{message}");
 }

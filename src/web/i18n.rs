@@ -56,9 +56,18 @@ const CLIENT_KEYS: &[(&str, &str)] = &[
     ("undo", "元に戻す"),
     ("publish-failed", "公開状態を変更できませんでした。"),
     ("dirty", "未保存の変更"),
-    ("confirm-title", "操作の確認"),
     ("cancel", "キャンセル"),
-    ("continue", "続行する"),
+    ("discard-title", "未保存の変更を破棄"),
+    ("discard-move", "破棄して移動"),
+    ("discard-continue", "破棄して続ける"),
+    ("update-title", "アプリを更新"),
+    ("server-unreachable", "サーバーに接続できません。"),
+    ("copy", "コピー"),
+    ("copied", "コピーしました。"),
+    (
+        "copy-failed",
+        "コピーできませんでした。選択した文字をコピーしてください。",
+    ),
     (
         "discard-navigation",
         "未保存の本文があります。変更を破棄してページを移動しますか？",
@@ -209,6 +218,47 @@ impl Locale {
         &LANGUAGES
     }
 
+    /// 文を続けるときの区切り。日本語は空けない。
+    pub(super) fn separator(&self) -> &'static str {
+        if self.language() == "ja" { "" } else { " " }
+    }
+
+    #[cfg(test)]
+    pub(super) fn japanese() -> Self {
+        Self {
+            index: 0,
+            preference: None,
+            port: 0,
+            is_get: true,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn english() -> Self {
+        Self {
+            index: 1,
+            ..Self::japanese()
+        }
+    }
+
+    /// すべての辞書に訳があり、プレースホルダーが揃っていることを確かめる。
+    #[cfg(test)]
+    pub(super) fn assert_translated(key: &str) {
+        fn names(text: &str) -> Vec<&str> {
+            text.split('{')
+                .skip(1)
+                .filter_map(|part| part.split_once('}').map(|(name, _)| name))
+                .collect()
+        }
+        for (index, source) in CATALOGS.iter().enumerate() {
+            let catalog: Catalog = serde_json::from_str(source).unwrap();
+            let translated = catalog
+                .get(key)
+                .unwrap_or_else(|| panic!("辞書 {index} に訳がない: {key}"));
+            assert_eq!(names(key), names(translated), "{key}");
+        }
+    }
+
     pub(super) fn migration_cookie(&self) -> Option<String> {
         // POSTの再送や未保存の下書きの再読込みを避けるため、移行はGET画面に限る。
         (self.is_get && self.preference.is_none()).then(|| cookie_name(self.port))
@@ -318,20 +368,8 @@ mod tests {
     /// ブラウザーへ渡す文言は、すべての辞書に訳があり、プレースホルダーが原文と揃っている。
     #[test]
     fn client_keys_exist_in_every_catalog() {
-        fn names(text: &str) -> Vec<&str> {
-            text.split('{')
-                .skip(1)
-                .filter_map(|part| part.split_once('}').map(|(name, _)| name))
-                .collect()
-        }
-        for (index, source) in CATALOGS.iter().enumerate() {
-            let catalog: Catalog = serde_json::from_str(source).unwrap();
-            for (id, key) in CLIENT_KEYS {
-                let translated = catalog
-                    .get(*key)
-                    .unwrap_or_else(|| panic!("辞書 {index} に {id} の訳がない: {key}"));
-                assert_eq!(names(key), names(translated), "{id}");
-            }
+        for (_, key) in CLIENT_KEYS {
+            Locale::assert_translated(key);
         }
     }
 }

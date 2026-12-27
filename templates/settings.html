@@ -1,13 +1,14 @@
 {% extends "base.html" %}
 {% block settings_current %}page{% endblock %}
 {% block title %}{{ locale.text("設定 · Skilvella") }}{% endblock %}
+{% block rail %}{% include "folder_sidebar.html" %}{% endblock %}
 {% block content %}
 <div class="heading"><h1>{{ locale.text("設定") }}</h1></div>
 <section class="panel stack"><h2>{{ locale.text("表示") }}</h2>
 <form action="/settings/language" method="post">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <label>{{ locale.text("言語") }}
-<select name="language" data-language-selector>
+<select name="language" data-language-selector autocomplete="off">
 <option value="auto"{% if locale.preference() == "auto" %} selected{% endif %}>{{ locale.text("自動（ブラウザーに合わせる）") }}</option>
 {% for (code, label) in locale.languages() %}
 <option value="{{ code }}" lang="{{ code }}"{% if locale.preference() == *code %} selected{% endif %}>{{ label }}</option>
@@ -20,7 +21,7 @@
 <noscript><p>{{ locale.text("テーマの切り替えと更新の確認にはJavaScriptが必要です。") }}</p></noscript>
 </section>
 <section class="panel stack" id="codex"><h2>{{ locale.text("呼び出し入口の同期") }}</h2>
-<form method="post" action="/settings/codex" class="stack" data-save-on-change><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="targets" value="true">
+<form method="post" action="/settings/codex" class="stack" data-save-on-change autocomplete="off"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="targets" value="true">
 <fieldset class="stack client-targets"><legend>{{ locale.text("同期先") }}</legend>
 {# 検出済み・有効・生成済み・エラーありのクライアントは常にここへ出す（隠すと保存で無効化されるため）。 #}
 {% for client in clients %}{% if client.shown %}<label class="checkbox"><input type="checkbox" name="{{ client.key }}" value="true" {% if client.settings.enabled %}checked{% endif %}> {{ client.label }}</label>
@@ -32,15 +33,21 @@
 </fieldset>
 <p class="note">{{ locale.text("選んだクライアントごとに呼び出し入口を生成します。有効にすると検索用スキル skilvella-search が常に候補に表示されます。各スキルの呼び出し方式は一覧または詳細画面で選択でき、全ての同期先に共通です。") }}</p>
 <p class="note">{{ locale.text("同期先は、各スキルの呼び出し方式に従って入口を書き出すクライアントです。") }}</p>
-<details class="disclosure more-notes"><summary>{{ locale.text("詳しく") }}</summary><div class="stack"><p class="note">{{ locale.text("GrokはCodexとClaude Codeの入口も読み込みます。Grokを有効にすると、呼び出し方式の設定を反映したGrok用の入口が優先されます。") }}</p>
+<button type="button" class="small" popovertarget="mode-help">{{ locale.text("呼び出し方式の違い") }}</button>
+<details class="disclosure more-notes"><summary>{{ locale.text("同期先の説明") }}</summary><div class="stack"><p class="note">{{ locale.text("GrokはCodexとClaude Codeの入口も読み込みます。Grokを有効にすると、呼び出し方式の設定を反映したGrok用の入口が優先されます。") }}</p>
 <p class="note">{{ locale.text("Cursor・GitHub Copilot・Devinは他のクライアントの探索先（~/.agents/skills・~/.claude/skills・~/.copilot/skills）も読むため、同じ入口が重複して表示されることがあります。") }}</p></div></details>
+<noscript><button type="submit" data-busy="{{ locale.text("保存中…") }}">{{ locale.text("保存") }}</button></noscript></form>
+<form method="post" action="/settings/search-only" class="stack" data-save-on-change autocomplete="off"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label class="checkbox"><input type="checkbox" name="enabled" value="true" {% if search_only %}checked{% endif %} {% if client_enabled %}disabled{% endif %}> {{ locale.text("MCP検索だけで使う") }}</label>
+<p class="note">{{ locale.text("同期先を使わず、MCP検索だけで使います。一覧の警告を出しません。") }}</p>
+{% if client_enabled %}<p class="note">{{ locale.text("同期先を選んでいる間は変更できません。") }}</p>{% endif %}
 <noscript><button type="submit" data-busy="{{ locale.text("保存中…") }}">{{ locale.text("保存") }}</button></noscript></form>
 {# 状態は有効またはエラーありのクライアントだけを表にする。狭い画面ではCSSで行ごとの縦並びにする。 #}
 {% if has_status %}<table class="client-status" data-client-status><thead><tr><th scope="col">{{ locale.text("クライアント") }}</th><th scope="col">{{ locale.text("生成先") }}</th><th scope="col">{{ locale.text("リンク先") }}</th><th scope="col">{{ locale.text("件数") }}</th></tr></thead><tbody>
 {% for client in clients %}{% if client.status %}<tr id="sync-{{ client.key }}"><th scope="row">{{ client.label }}</th><td data-label="{{ locale.text("生成先") }}"><code>{{ client.path }}</code></td><td data-label="{{ locale.text("リンク先") }}">{% if client.link_path.is_empty() %}<span class="muted">—</span>{% else %}<code>{{ client.link_path }}</code>{% endif %}</td><td data-label="{{ locale.text("件数") }}">{{ client.settings.exported }}</td></tr>
 {% if !client.settings.last_error.is_empty() %}<tr class="client-error"><td colspan="4"><div class="notice warning" role="status"><p>{{ locale.text("同期が停止しています。保存した設定はこの同期先へまだ反映されていません。以前の候補や自動選択が残っている可能性があります。") }}</p><p>{{ client.label }} · {{ locale.text("同期エラー:") }} {{ client.settings.last_error }}</p>{% include "sync_unavailable.html" %}</div></td></tr>
 {% endif %}{% endif %}{% endfor %}</tbody></table>{% endif %}
-{% if has_link_clients %}<form method="post" action="/settings/entries/overwrite" class="stack" data-confirm="{{ locale.text("同名の既存のフォルダー・ファイル・リンクを削除して、全スキルの入口を強制的に上書きします。元に戻せません。実行しますか？") }}"><input type="hidden" name="csrf" value="{{ csrf }}">
+{% if has_link_clients %}<form method="post" action="/settings/entries/overwrite" class="stack" data-confirm="{{ locale.text("同名の既存のフォルダー・ファイル・リンクを削除して、全スキルの入口を強制的に上書きします。元に戻せません。実行しますか？") }}" data-confirm-title="{{ locale.text("入口を強制的に上書き") }}" data-confirm-action="{{ locale.text("上書きする") }}" data-confirm-danger><input type="hidden" name="csrf" value="{{ csrf }}">
 <p class="note">{{ locale.text("有効なリンク方式のクライアント（Claude Code・GitHub Copilot・Devin）の探索先で、入口と同名の既存のフォルダー・ファイル・別の場所へのリンクを削除し、入口のリンクに置き換えます。削除したものは戻せません。Codex・Grok・Cursor の入口は対象外です。") }}</p>
 <div><button class="destructive" type="submit">{{ locale.text("全スキルを強制上書き") }}</button></div></form>{% endif %}
 <p class="note">{{ locale.text("MCP公開とは別の設定です。正常な同期後に非公開スキルの入口を外します。MCPは非公開の本文を返しません。本文の原本は複製しません。") }}</p>
@@ -48,11 +55,12 @@
 <section class="panel stack" id="updates" data-updates data-csrf="{{ csrf }}" data-version="{{ version }}"><h2>{{ locale.text("アプリの更新") }}</h2>
 <p>{{ locale.text("現在のバージョン:") }} <strong>{{ version }}</strong></p>
 <p data-update-status role="status" aria-live="polite">{{ locale.text("更新を確認できます。") }}</p>
-{% if installer %}<form method="post" action="/settings/updates/auto" class="stack" data-save-on-change><input type="hidden" name="csrf" value="{{ csrf }}">
+{% if installer %}<form method="post" action="/settings/updates/auto" class="stack" data-save-on-change autocomplete="off"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label class="checkbox"><input type="checkbox" name="auto_update" value="true" {% if auto_update %}checked{% endif %}> {{ locale.text("起動時に自動で更新する") }}</label>
 <p class="note">{{ locale.text("新しい版を自動で確認してダウンロードします。適用は次回の起動時です。確認は24時間に1回までです。") }}</p>
 <noscript><button type="submit" data-busy="{{ locale.text("保存中…") }}">{{ locale.text("保存") }}</button></noscript></form>{% endif %}
 <div class="actions"><button type="button" class="primary" data-update-check>{{ locale.text("更新を確認") }}</button><button type="button" class="primary" data-update-install hidden>{{ locale.text("更新をインストール") }}</button></div>
 <p class="note">{{ locale.text("更新をインストールするとアプリを再起動します。編集中の内容を保存してから実行してください。") }}</p>
 </section>
+{% include "mode_help.html" %}
 {% endblock %}

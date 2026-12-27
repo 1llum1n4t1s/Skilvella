@@ -1,0 +1,11 @@
+<nav class="folder-nav" aria-labelledby="folder-nav-heading">
+  <p id="folder-nav-heading" class="sidebar-title">{{ locale.text("フォルダー") }}</p>
+  <ul>
+    <li><a href="/" {% if folder_nav.all_current %}aria-current="page"{% endif %}><span class="folder-label">{{ locale.text("すべてのスキル") }}</span><span class="count">{{ folder_nav.total }}</span></a></li>
+    {% for f in folder_nav.folders %}
+    <li><a href="{{ f.url }}" title="{{ f.path }}" {% if let Some(current) = f.current %}aria-current="{{ current }}"{% endif %}><span class="folder-label">{{ f.name }}</span>{% if f.unavailable %}<span class="badge warning" title="{{ locale.text("フォルダーを読み取れません") }}"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v6M8 12.5v.5"/></svg><span class="sr-only">{{ locale.text("フォルダーを読み取れません") }}</span></span>{% else if f.error_count > 0 %}<span class="badge warning" title="{{ locale.text("読み取りエラー・見つからない") }}"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v6M8 12.5v.5"/></svg><span class="sr-only">{{ locale.text("読み取りエラー・見つからない") }}</span></span>{% endif %}<span class="count">{{ f.skill_count }}</span></a>
+      {% if !f.groups.is_empty() %}<ul>{% for g in f.groups %}<li><a href="{{ g.url }}" title="{{ g.label }}" {% if let Some(current) = g.current %}aria-current="{{ current }}"{% endif %}><span class="folder-label">{{ g.label }}</span>{% if let Some(count) = g.count %}<span class="count">{{ count }}</span>{% endif %}</a></li>{% endfor %}</ul>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</nav>

@@ -14,9 +14,9 @@ Open [http://127.0.0.1:7465/](http://127.0.0.1:7465/) or click the tray / menu b
 
 ## Managing your library
 
-On first launch `~/.agents/skills`, `$CODEX_HOME/skills`, or `~/.codex/skills` is registered. "Add folder" registers a folder as is; files are never moved, and overlapping folders are refused. `SKILL.md` is found recursively (skipping links, `.git`, `node_modules`, `target`, `.work`). Moved folders use "Change folder location"; "Stop managing" never deletes files.
+On first launch `~/.agents/skills`, `$CODEX_HOME/skills`, or `~/.codex/skills` is registered. "Add folder" registers a folder as is; files are never moved, and overlapping folders are refused. `SKILL.md` is found recursively (skipping links, `.git`, `node_modules`, `target`, `.work`). Moved folders use "Change folder location"; "Stop managing" never deletes files. An offline folder keeps its registration and history; a running Skilvella re-reads it after reconnection (otherwise use "Rescan").
 
-New readable skills are published to MCP; change it in the "Status" column. Edits save to the real file, and external edits are watched. Fix problems from "Read errors". Missing skills keep their registrations under "Missing". Search tolerates typos, abbreviated names, and missing separators, and ranks literal matches first; skill bodies are matched literally only.
+New readable skills are published to MCP; change it in the "Status" column. Edits save to the real file, and external edits are watched. Fix problems from "Review and fix read errors". Filter the list by status, tag, category, or invocation mode; after a bulk change, "Undo" in its notice reverts it for 10 minutes. Without sync targets, choose "Use with MCP search only" to hide the warning. Missing skills keep their registrations under "Missing". Search tolerates typos, abbreviated names, and missing separators, and ranks literal matches first; skill bodies are matched literally only.
 
 <a id="app-updates"></a>
 
