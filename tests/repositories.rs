@@ -96,7 +96,7 @@ async fn scan_errors_link_to_global_list_editor_and_disappear_after_fix() {
         .text()
         .await
         .unwrap();
-    assert!(errors.contains("該当するスキルはありません"));
+    assert!(errors.contains("読み取りエラーはありません"));
 
     // 消失した正常行はエラーに含めず、消失したエラー行と別ソースのエラーは含める。
     for (alias, folders) in [
@@ -524,7 +524,8 @@ async fn repository_bulk_form_validates_input_and_updates_all_selected_pages() {
     assert!(result.status().is_success());
     assert_eq!(result.url().path(), "/");
     let body = result.text().await.unwrap();
-    assert!(body.contains("取得元の一括設定: 3件更新、2件対象外。"));
+    assert!(body.contains("3件を変更しました: "));
+    assert!(body.contains("2件は対象外でした。"));
     let all = control
         .search(
             SearchQuery {
@@ -732,6 +733,15 @@ async fn repository_selection_scopes_search_counts_and_pagination() {
     assert!(top.contains("repository=repo\""));
     assert!(top.contains("repository=\""));
     assert!(top.contains("現在のファイル: 51 · 見つからない: 1</span>"));
+    // 左の一覧は設定画面にも出し、ライブラリでは表示中の項目だけを選択中にする。
+    let folder_nav = |body: &str| {
+        let start = body.find("<nav class=\"folder-nav\"").unwrap();
+        body[start..start + body[start..].find("</nav>").unwrap()].to_owned()
+    };
+    let settings = folder_nav(&get("settings").send().await.unwrap().text().await.unwrap());
+    assert!(settings.contains("href=\"/?source=test\""));
+    assert!(settings.contains("repository=repo\""));
+    assert!(!settings.contains("aria-current"));
     let page = get("?repository_source=test&repository=repo")
         .send()
         .await
@@ -739,6 +749,9 @@ async fn repository_selection_scopes_search_counts_and_pagination() {
         .text()
         .await
         .unwrap();
+    let page_nav = folder_nav(&page);
+    assert_eq!(page_nav.matches("aria-current").count(), 1);
+    assert!(page_nav.contains("repository=repo\" title=\"repo\" aria-current=\"page\""));
     assert!(page.contains("<table>"));
     assert!(!page.contains("skill-00"));
     assert!(page.contains("skill-01"));
@@ -813,9 +826,12 @@ async fn repository_selection_scopes_search_counts_and_pagination() {
         .text()
         .await
         .unwrap();
-    assert!(
-        detail.contains("class=\"back\" href=\"/?repository_source=test&#38;repository=repo\"")
-    );
+    // 戻る入口は全体の一覧（JavaScriptが条件を復元する）。取得元への移動はパンくずにする。
+    assert!(detail.contains("class=\"back\" href=\"/\" data-library-link"));
+    assert!(breadcrumb(&detail).contains("href=\"/?repository_source=test&#38;repository=repo\""));
+    let folder_nav = detail.split("class=\"folder-nav\"").nth(1).unwrap();
+    let folder_nav = folder_nav.split("</nav>").next().unwrap();
+    assert_eq!(folder_nav.matches("aria-current=\"location\"").count(), 1);
     for action in ["scan", "bulk"] {
         let response = common::form_post(&client, format!("{base}/{action}"))
             .body(format!("csrf={token}&repository_source=test&repository=repo&selected={selected_id}&published=true&tags="))
@@ -946,14 +962,9 @@ async fn repository_selection_scopes_search_counts_and_pagination() {
     assert_eq!(unknown.status(), reqwest::StatusCode::BAD_REQUEST);
     let unavailable_detail = get(&format!("skills/{selected_id}")).send().await.unwrap();
     assert_eq!(unavailable_detail.status(), reqwest::StatusCode::OK);
-    assert!(
-        unavailable_detail
-            .text()
-            .await
-            .unwrap()
-            // 取得元を確認できない場合は、警告を表示するフォルダー全体の表示へ戻す。
-            .contains("class=\"back\" href=\"/?source=test\"")
-    );
+    // 取得元を確認できない場合、パンくずは警告を表示するフォルダー全体の表示を指す。
+    let unavailable_detail = unavailable_detail.text().await.unwrap();
+    assert!(breadcrumb(&unavailable_detail).contains("href=\"/?source=test\""));
     let normal = get("?repository_source=standalone&repository=.")
         .send()
         .await
@@ -1185,4 +1196,9 @@ fn repository_url_is_kept_while_detection_fails_and_refreshed_after_reconnect() 
     .unwrap();
     library.scan().unwrap();
     assert_eq!(url().as_deref(), Some("https://example.com/o/second"));
+}
+
+fn breadcrumb(page: &str) -> &str {
+    let after = page.split("class=\"breadcrumb\"").nth(1).unwrap();
+    after.split("</nav>").next().unwrap()
 }

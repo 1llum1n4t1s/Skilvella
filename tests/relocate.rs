@@ -441,3 +441,79 @@ async fn relocation_and_registration_share_conflict_rules() {
     fs::create_dir_all(&missing).unwrap();
     assert!(library.relocate_source(&f.alias, &missing).is_ok());
 }
+
+/// 同期の先頭の確認の後にフォルダーが戻った場合（印と不在の行が残るのに開ける）は、
+/// 入口を退避せず印も消さないで失敗し、次の同期で回復すること。
+/// 戻る瞬間は作れないため、先頭の確認の後に走る書き込みへのトリガーで同じ状態にする。
+#[test]
+fn folder_returning_mid_sync_keeps_entries_until_rescanned() {
+    let f = fixture("relocate-mid-sync");
+    let library = &f.state.library;
+    let entry = f.root.join("home/.claude/skills/one/SKILL.md");
+    library
+        .set_codex_policy(
+            &library.search(Default::default(), false).unwrap().skills[0].id,
+            false,
+            true,
+        )
+        .unwrap();
+    library.sync_codex_entries().unwrap();
+    assert!(entry.is_file());
+
+    // Claudeより先に同期するCodexの状態保存を契機にする。
+    let db = rusqlite::Connection::open(f.root.join("data/library.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE settings SET value=json_set(value,'$.last_error','x') WHERE key='codex_sync'",
+        [],
+    )
+    .unwrap();
+    db.execute_batch(&format!(
+        "CREATE TRIGGER mid_sync AFTER UPDATE ON settings WHEN NEW.key='codex_sync' BEGIN
+           INSERT OR REPLACE INTO settings(key,value) VALUES('source_unavailable:{}','1');
+           UPDATE skills SET missing=1;
+         END;",
+        f.alias
+    ))
+    .unwrap();
+
+    let error = library.sync_codex_entries().unwrap_err().to_string();
+    assert!(error.contains("Skill source unavailable"), "{error}");
+    assert!(entry.is_file());
+    assert!(library.sources().unwrap()[0].unavailable);
+
+    db.execute_batch("DROP TRIGGER mid_sync").unwrap();
+    library.sync_codex_entries().unwrap();
+    assert!(!library.sources().unwrap()[0].unavailable);
+    assert_eq!(library.search(Default::default(), true).unwrap().total, 1);
+    assert!(entry.is_file());
+}
+
+/// 走査で不在になった後にフォルダーが戻れば、再スキャンを押さなくても同期だけで
+/// 入口・検索・印が戻ること。
+#[test]
+fn sync_alone_rescans_a_folder_that_came_back() {
+    let f = fixture("relocate-return");
+    let library = &f.state.library;
+    let from = f.root.join("moved-from");
+    let parked = f.root.join("parked");
+    library
+        .set_codex_policy(
+            &library.search(Default::default(), false).unwrap().skills[0].id,
+            false,
+            true,
+        )
+        .unwrap();
+    library.sync_codex_entries().unwrap();
+    let entry = f.root.join("home/.claude/skills/one/SKILL.md");
+    assert!(entry.is_file());
+
+    fs::rename(&from, &parked).unwrap();
+    library.scan().unwrap();
+    assert!(library.sync_codex_entries().is_err());
+    fs::rename(&parked, &from).unwrap();
+    library.sync_codex_entries().unwrap();
+
+    assert!(!library.sources().unwrap()[0].unavailable);
+    assert_eq!(library.search(Default::default(), true).unwrap().total, 1);
+    assert!(entry.is_file());
+}

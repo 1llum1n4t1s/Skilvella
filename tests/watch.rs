@@ -124,6 +124,29 @@ async fn startup_offline_source_is_rewatched_after_explicit_rescan() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn returned_source_is_rewatched_after_sync_alone() {
+    let (state, source) = fixture();
+    let mut task = WatchTask(watch::start(state.clone()));
+    state.rescan.notify_one();
+    external_edit(&state, &source, "beforeofflinetoken", &task).await;
+    let parked = source.with_file_name("source-offline");
+    fs::rename(&source, &parked).unwrap();
+    state.rescan.notify_one();
+    wait_for_index(&state, "beforeofflinetoken", true, &task).await;
+    // 監視の走査（450msのまとめ待ち）と保留中の再スキャン通知を消化させ、監視が外れた状態で戻す。
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    fs::rename(&parked, &source).unwrap();
+    // 明示の再スキャンは通知せず、定期同期と同じ呼び出しだけで監視が張り直される。
+    state
+        .run(|library| library.sync_codex_entries())
+        .await
+        .unwrap();
+    external_edit(&state, &source, "externalsyncreturnedtoken", &task).await;
+    task.0.abort();
+    let _ = (&mut task.0).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn relocated_source_is_watched_at_its_new_location() {
     let (state, source) = fixture();
     let mut task = WatchTask(watch::start(state.clone()));

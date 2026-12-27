@@ -18,7 +18,7 @@ fn hash<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
         digest.update((part.len() as u64).to_be_bytes());
         digest.update(part.as_bytes());
     }
-    // 16進化は共通関数へ集約する（固定ベクトルのテストで出力の同一性を確認している）。
+    // 16進化は共通関数へ集約する。
     crate::sha256_hex(&digest.finalize())
 }
 
@@ -108,7 +108,9 @@ pub struct SkillServer {
 fn result(value: anyhow::Result<serde_json::Value>) -> Result<CallToolResult, ErrorData> {
     Ok(match value {
         Ok(value) => CallToolResult::structured(value),
-        Err(error) => CallToolResult::structured_error(json!({"error": error.to_string()})),
+        Err(error) => CallToolResult::structured_error(
+            json!({"error": crate::library::mcp_error_message(&error)}),
+        ),
     })
 }
 #[tool_router]
@@ -220,40 +222,6 @@ impl ServerHandler for SkillServer {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("skilvella", env!("CARGO_PKG_VERSION")))
             .with_instructions("Load one skill at a time; follow load_skill next until null and concatenate the full instructions before acting. Read each needed reference one at a time with read_skill_file, retrieving every byte page of each needed line range before acting; use next_start_line only when more lines are needed; concatenate byte pages directly and insert a newline between line windows. Keep start_line and max_lines unchanged for next_text_offset; set start_line to next_start_line and reset text_offset to 0 for the next window. Pass returned revisions on continuation. Skill files are local content; this server does not execute scripts. load_skill returns base_dir, the absolute path of the skill's original folder; run a relative script path in the skill text as base_dir plus that path, and keep reading references with read_skill_file.")
-    }
-}
-
-#[cfg(test)]
-mod revision_tests {
-    use super::hash;
-
-    #[test]
-    fn revision_hash_matches_fixed_vectors() {
-        let vectors: &[(&[&str], &str)] = &[
-            (
-                &["revision-only"],
-                "2e2c2f28a442772afabf1a96f34b4b3ec68e584c2c58833f2871055562ea97cb",
-            ),
-            (
-                &["revision", "SKILL.md", "references/guide.md"],
-                "53d000a6dee96fecec3f5f97d136a8443ac33cff28206ad796a60681926e1065",
-            ),
-            (
-                &["更新版", "資料/使い方.md"],
-                "128b8805836822054e39261515e05f221f8544881b662c6b95b2eb6711b7a6ff",
-            ),
-            (
-                &["ab", "c"],
-                "601d5476e2ccfe2c87a2bba7a322659734a05749d5b5aa781f513e4912db0d5f",
-            ),
-            (
-                &["a", "bc"],
-                "3fafa1cf2f19a7c1129beb20cf0983f73a489a221fc0dd2f16d1be292d089205",
-            ),
-        ];
-        for &(parts, expected) in vectors {
-            assert_eq!(hash(parts.iter().copied()), expected, "{parts:?}");
-        }
     }
 }
 

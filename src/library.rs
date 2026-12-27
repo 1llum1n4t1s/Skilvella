@@ -1,11 +1,14 @@
 use crate::model::*;
 mod fuzzy;
 mod remote_url;
+mod undo;
+pub use undo::{BulkRecord, BulkUndoStore};
 mod codex_index {
     use super::{
-        CONTENT_LIMIT, Library, Subcommand, atomic_write, detect_subcommands, frontmatter_body,
-        frontmatter_yaml, parse, plain_path, put, read_text, reject_links, revision, safe_join,
-        setting, setting_json,
+        CONTENT_LIMIT, Library, RECORD_LIMIT, SEARCH_ONLY_KEY, SOURCE_UNAVAILABLE_PREFIX,
+        Subcommand, delete_setting, detect_subcommands, frontmatter_body, frontmatter_yaml, parse,
+        plain_path, put, read_text, reject_links, replace_record, revision, safe_join, setting,
+        setting_json,
     };
     use crate::model::{CodexSkillPolicy, CodexSyncSettings, SkillClient};
     use anyhow::{Context, Result, bail, ensure};
@@ -301,7 +304,7 @@ mod codex_index {
             let read_record = |name: &str| -> Result<String> {
                 let path = state.join(name);
                 reject_links(&path)?;
-                read_text(&path, CONTENT_LIMIT)
+                read_text(&path, RECORD_LIMIT)
             };
             let mut regions = HashSet::new();
             let mut checked_markers = |manifest: &Manifest| -> Result<(HashSet<PathBuf>, bool)> {
@@ -639,6 +642,10 @@ mod codex_index {
             let _guard = self.write_guard()?;
             self.ensure_no_pending_migration()?;
             let c = self.connection()?;
+            let mut active = changes.iter().any(|(_, enabled)| *enabled);
+            for client in SkillClient::ALL {
+                active |= load_settings(&c, client)?.enabled;
+            }
             for (client, enabled) in changes {
                 let mut settings = load_settings(&c, *client)?;
                 settings.enabled = *enabled;
@@ -648,8 +655,36 @@ mod codex_index {
                     &serde_json::to_string(&settings)?,
                 )?;
             }
+            // 同期先を1つでも選んだら、後で全部外したときに警告がまた出るようにする。
+            if active {
+                delete_setting(&c, SEARCH_ONLY_KEY)?;
+            }
             let _ = self.sync_codex_locked(&c);
             Ok(())
+        }
+        /// 「MCP検索だけで使う」を選んでいるか（同期先がない警告を出さない）。
+        pub fn search_only(&self) -> Result<bool> {
+            // 同期先が有効なら、残っている保存値があっても選んでいない扱いにする。
+            Ok(
+                setting(&self.connection()?, SEARCH_ONLY_KEY)?.as_deref() == Some("1")
+                    && self.enabled_clients()?.is_empty(),
+            )
+        }
+        /// 「MCP検索だけで使う」を保存する。同期先を選んでいる間は選べない。
+        pub fn set_search_only(&self, enabled: bool) -> Result<()> {
+            let _guard = self.write_guard()?;
+            self.ensure_no_pending_migration()?;
+            let c = self.connection()?;
+            if !enabled {
+                return delete_setting(&c, SEARCH_ONLY_KEY);
+            }
+            for client in SkillClient::ALL {
+                ensure!(
+                    !load_settings(&c, client)?.enabled,
+                    "同期先を選んでいる間は変更できません。"
+                );
+            }
+            put(&c, SEARCH_ONLY_KEY, "1")
         }
         pub fn sync_codex_entries(&self) -> Result<()> {
             let _guard = self.write_guard()?;
@@ -679,6 +714,7 @@ mod codex_index {
             force: bool,
             replaced: &mut usize,
         ) -> Result<()> {
+            self.rescan_returned_sources(c)?;
             let mut first_error = None;
             let mut cache = EntryCache::new();
             for client in SkillClient::ALL {
@@ -758,9 +794,25 @@ mod codex_index {
                         format!("Skill source unavailable: {}", super::plain_path(&source))
                     })
                 });
-                Self::record_source_availability(c, &alias, opened.is_err())?;
-                if let Err(error) = opened {
-                    unavailable.get_or_insert(error);
+                // 同期は印を付けるだけで、消すのは走査だけにする。印があるのに開けた場合は
+                // 行がまだ不在のままなので出力せず、次の同期の先頭の走査で戻す。
+                match opened {
+                    Err(error) => {
+                        Self::record_source_availability(c, &alias, true)?;
+                        unavailable.get_or_insert(error);
+                    }
+                    Ok(())
+                        if setting(c, &format!("{SOURCE_UNAVAILABLE_PREFIX}{alias}"))?
+                            .is_some() =>
+                    {
+                        unavailable.get_or_insert_with(|| {
+                            anyhow::anyhow!(
+                                "Skill source unavailable: {}",
+                                super::plain_path(&source)
+                            )
+                        });
+                    }
+                    Ok(()) => {}
                 }
             }
             if let Some(error) = unavailable {
@@ -890,8 +942,8 @@ mod codex_index {
             reject_links(&manifest_path)?;
             self.recover_codex(c, &state, client)?;
             self.cleanup_codex(c, &state, client)?;
-            let old: Manifest = if manifest_path.exists() {
-                serde_json::from_str(&read_text(&manifest_path, CONTENT_LIMIT)?)?
+            let mut old: Manifest = if manifest_path.exists() {
+                serde_json::from_str(&read_text(&manifest_path, RECORD_LIMIT)?)?
             } else {
                 Manifest {
                     owner: self.db.clone(),
@@ -909,6 +961,25 @@ mod codex_index {
                     // リンク置き場が管理フォルダーと重なると、入口を原本として再登録してしまう。
                     ensure_outside_sources(c, &links)?;
                 }
+            }
+            // 旧出力の実体が無ければ守る対象がないため、記録を空にする。祖父が読めないとき
+            // （ホームごと切断など）は消失と断定せず、従来どおり検査する。
+            if !old.root.as_os_str().is_empty()
+                && matches!(
+                    fs::symlink_metadata(&old.root),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound
+                )
+                && old
+                    .root
+                    .parent()
+                    .and_then(Path::parent)
+                    .is_some_and(|parent| fs::read_dir(parent).is_ok())
+            {
+                old = Manifest {
+                    owner: self.db.clone(),
+                    ..Default::default()
+                };
+                save_manifest(&manifest_path, &old)?;
             }
             if !old.root.as_os_str().is_empty() {
                 ensure_source_boundaries(c, &old.root)?;
@@ -958,7 +1029,7 @@ mod codex_index {
             if !stage.as_os_str().is_empty() {
                 publish_new(
                     &state.join("staged.json"),
-                    &serde_json::to_string(&Staged {
+                    &record_text(&Staged {
                         manifest: next.clone(),
                         path: stage.clone(),
                     })?,
@@ -996,10 +1067,7 @@ mod codex_index {
                 stage,
                 retired,
             };
-            publish_new(
-                &state.join("pending.json"),
-                &serde_json::to_string(&pending)?,
-            )?;
+            publish_new(&state.join("pending.json"), &record_text(&pending)?)?;
             let publish = (|| -> Result<()> {
                 if !pending.previous.root.as_os_str().is_empty()
                     && pending.previous.root.try_exists()?
@@ -1107,7 +1175,7 @@ mod codex_index {
             let staged = state.join("staged.json");
             reject_links(&staged)?;
             if staged.try_exists()? {
-                let record: Staged = serde_json::from_str(&read_text(&staged, CONTENT_LIMIT)?)?;
+                let record: Staged = serde_json::from_str(&read_text(&staged, RECORD_LIMIT)?)?;
                 self.cleanup_codex_tree(
                     c,
                     &record.path,
@@ -1120,7 +1188,7 @@ mod codex_index {
             let completed = state.join("last-completed.json");
             reject_links(&completed)?;
             if completed.try_exists()? {
-                let record: Pending = serde_json::from_str(&read_text(&completed, CONTENT_LIMIT)?)?;
+                let record: Pending = serde_json::from_str(&read_text(&completed, RECORD_LIMIT)?)?;
                 self.cleanup_codex_tree(
                     c,
                     &record.stage,
@@ -1187,7 +1255,7 @@ mod codex_index {
             if !path.try_exists()? {
                 return Ok(());
             }
-            let pending: Pending = serde_json::from_str(&read_text(&path, CONTENT_LIMIT)?)?;
+            let pending: Pending = serde_json::from_str(&read_text(&path, RECORD_LIMIT)?)?;
             for manifest in [&pending.previous, &pending.next] {
                 ensure!(
                     manifest.owner == self.db,
@@ -1197,9 +1265,6 @@ mod codex_index {
                     manifest.root.as_os_str().is_empty() || valid_root(client, &manifest.root),
                     "Invalid skill entry recovery root"
                 );
-                if !manifest.root.as_os_str().is_empty() {
-                    ensure_source_boundaries(c, &manifest.root)?;
-                }
             }
             for (entry, root, name) in [
                 (&pending.stage, &pending.next.root, "skilvella-staging"),
@@ -1226,14 +1291,24 @@ mod codex_index {
                     reject_links(entry)?;
                 }
             }
-            if !pending.next.root.as_os_str().is_empty()
+            let unpublish = !pending.next.root.as_os_str().is_empty()
                 && pending.next.root.try_exists()?
-                && !pending.stage.try_exists()?
-            {
+                && !pending.stage.try_exists()?;
+            let unretire =
+                !pending.retired.as_os_str().is_empty() && pending.retired.try_exists()?;
+            // 何も移動しない復旧は記録を書き戻すだけなので、後から重なった管理フォルダーを検査しない。
+            if unpublish || unretire {
+                for manifest in [&pending.previous, &pending.next] {
+                    if !manifest.root.as_os_str().is_empty() {
+                        ensure_source_boundaries(c, &manifest.root)?;
+                    }
+                }
+            }
+            if unpublish {
                 validate_tree(&pending.next.root, &pending.next.root, &pending.next.files)?;
                 super::migration::rename_no_replace(&pending.next.root, &pending.stage)?;
             }
-            if !pending.retired.as_os_str().is_empty() && pending.retired.try_exists()? {
+            if unretire {
                 validate_tree(&pending.retired, &pending.retired, &pending.previous.files)?;
                 reject_links(&pending.previous.root)?;
                 super::migration::rename_no_replace(&pending.retired, &pending.previous.root)?;
@@ -1273,7 +1348,7 @@ mod codex_index {
             reject_links(&record_path)?;
             // 読んだ生文字列を保持し、同じ内容なら書き直さない（mtimeを変えない）。
             let saved: Option<String> = if record_path.try_exists()? {
-                Some(read_text(&record_path, CONTENT_LIMIT)?)
+                Some(read_text(&record_path, RECORD_LIMIT)?)
             } else {
                 None
             };
@@ -1296,7 +1371,7 @@ mod codex_index {
             let mut desired = BTreeSet::new();
             if manifest_path.try_exists()? {
                 let manifest: Manifest =
-                    serde_json::from_str(&read_text(&manifest_path, CONTENT_LIMIT)?)?;
+                    serde_json::from_str(&read_text(&manifest_path, RECORD_LIMIT)?)?;
                 ensure!(
                     manifest.owner == self.db,
                     "Skill entry export belongs to another library"
@@ -1416,7 +1491,7 @@ mod codex_index {
                 }
             } else {
                 fs::create_dir_all(&state)?;
-                let text = serde_json::to_string(&next)?;
+                let text = record_text(&next)?;
                 if saved.as_deref() != Some(text.as_str()) {
                     save_text(&record_path, &text)?;
                 }
@@ -1688,6 +1763,7 @@ mod codex_index {
         let expected = store.join(name);
         match link_target(&path)? {
             None if !super::migration::exists(&path)? => {
+                reclaim_adoption_leftovers(dir, name, store, desired);
                 create_link(&expected, &path)?;
                 Ok(LinkPlacement::Linked)
             }
@@ -1711,44 +1787,71 @@ mod codex_index {
             _ => Ok(LinkPlacement::Conflict),
         }
     }
-    /// 旧版の pin 方式（`/<親> <分岐>` を呼ぶだけの実フォルダー）を、派生入口のリンクへ引き継げるか調べて、
-    /// 引き継げるなら SKILL.md とフォルダー（非再帰）を消す。条件外は何も変えず `false`。
-    fn adopt_pinned_entry(
+    /// 引き継ぎの退避名（`.<入口名>.adopt-<UUID>`）のまま中断した残りを回収する。
+    /// 空か、引き継ぎと同じ条件の SKILL.md だけのものに限り、失敗は次の機会に任せる。
+    fn reclaim_adoption_leftovers(
+        dir: &Path,
+        name: &str,
+        store: &Path,
+        desired: &BTreeSet<String>,
+    ) {
+        let prefix = format!(".{name}.adopt-");
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let leftover = entry.file_name().to_str().is_some_and(|file| {
+                file.strip_prefix(&prefix).is_some_and(|id| {
+                    uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id)
+                })
+            });
+            let path = entry.path();
+            if !leftover || reject_links(&path).is_err() || !path.is_dir() {
+                continue;
+            }
+            if fs::read_dir(&path).is_ok_and(|mut items| items.next().is_none())
+                || matches!(pinned_shortcut(&path, name, store, desired), Ok(Some(_)))
+                    && fs::remove_file(path.join("SKILL.md")).is_ok()
+            {
+                let _ = fs::remove_dir(&path);
+            }
+        }
+    }
+    /// フォルダー `path` の中身が、入口 `name` へ引き継げる旧 pin 方式の定型の SKILL.md
+    /// 1件だけなら、その本文を返す。
+    fn pinned_shortcut(
         path: &Path,
         name: &str,
         store: &Path,
         desired: &BTreeSet<String>,
-    ) -> Result<bool> {
+    ) -> Result<Option<String>> {
         use saphyr::LoadableYamlNode;
-        if !fs::symlink_metadata(path)?.file_type().is_dir() {
-            return Ok(false);
-        }
         let mut names = Vec::new();
         for item in fs::read_dir(path)? {
             names.push(item?.file_name());
         }
         if names.len() != 1 || names[0] != "SKILL.md" {
-            return Ok(false);
+            return Ok(None);
         }
         let skill = path.join("SKILL.md");
         let meta = fs::symlink_metadata(&skill)?;
         if !meta.file_type().is_file() || meta.len() > 4096 {
-            return Ok(false);
+            return Ok(None);
         }
         let Ok(text) = read_text(&skill, 4096) else {
-            return Ok(false);
+            return Ok(None);
         };
         let Ok(yaml) = frontmatter_yaml(&text) else {
-            return Ok(false);
+            return Ok(None);
         };
         let Ok(docs) = saphyr::Yaml::load_from_str(&yaml) else {
-            return Ok(false);
+            return Ok(None);
         };
         let [doc] = docs.as_slice() else {
-            return Ok(false);
+            return Ok(None);
         };
         let Some(mapping) = doc.as_mapping() else {
-            return Ok(false);
+            return Ok(None);
         };
         let allowed = ["name", "description", "argument-hint", "user-invocable"];
         let present = allowed
@@ -1758,10 +1861,10 @@ mod codex_index {
         if mapping.len() != present
             || doc.as_mapping_get("name").and_then(|v| v.as_str()) != Some(name)
         {
-            return Ok(false);
+            return Ok(None);
         }
         let Some(body) = frontmatter_body(&text) else {
-            return Ok(false);
+            return Ok(None);
         };
         let body = body.replace("\r\n", "\n");
         let body = body.trim();
@@ -1772,23 +1875,39 @@ mod codex_index {
             .and_then(|span| span.strip_prefix('/'))
             .and_then(|span| span.split_once(' '))
         else {
-            return Ok(false);
+            return Ok(None);
         };
         let expected = format!(
             "<!-- impeccable-pinned-skill -->\n\nThis is a pinned shortcut for `/{parent} {sub}`.\n\nInvoke /{parent} {sub}, passing along any arguments provided here, and follow its instructions."
         );
         if body != expected || format!("{parent}-{sub}") != name || !desired.contains(parent) {
-            return Ok(false);
+            return Ok(None);
         }
         // 今回生成した派生入口が、同じ分岐の入口であることを確かめる。
         let Ok(generated) = read_text(&store.join(name).join("SKILL.md"), CONTENT_LIMIT) else {
-            return Ok(false);
+            return Ok(None);
         };
         if !generated.contains(&format!(
             "for the `{sub}` sub-command of the published skill"
         )) {
+            return Ok(None);
+        }
+        Ok(Some(text))
+    }
+    /// 旧版の pin 方式（`/<親> <分岐>` を呼ぶだけの実フォルダー）を、派生入口のリンクへ引き継げるか調べて、
+    /// 引き継げるなら SKILL.md とフォルダー（非再帰）を消す。条件外は何も変えず `false`。
+    fn adopt_pinned_entry(
+        path: &Path,
+        name: &str,
+        store: &Path,
+        desired: &BTreeSet<String>,
+    ) -> Result<bool> {
+        if !fs::symlink_metadata(path)?.file_type().is_dir() {
             return Ok(false);
         }
+        let Some(text) = pinned_shortcut(path, name, store, desired)? else {
+            return Ok(false);
+        };
         // 同じフォルダー内の一意名へ退避してから消し、途中で失敗したら元の名前と中身へ戻す。
         let moved = path.with_file_name(format!(".{name}.adopt-{}", uuid::Uuid::new_v4()));
         fs::rename(path, &moved)?;
@@ -2183,7 +2302,7 @@ mod codex_index {
     fn save_text(path: &Path, text: &str) -> Result<()> {
         reject_links(path)?;
         if path.try_exists()? {
-            atomic_write(path, text, None)
+            replace_record(path, text)
         } else {
             write_new(path, text)
         }
@@ -2229,17 +2348,25 @@ mod codex_index {
             .join(category)
             .join(uuid::Uuid::new_v4().to_string()))
     }
+    fn record_text(record: &impl Serialize) -> Result<String> {
+        let text = serde_json::to_string(record)?;
+        ensure!(
+            text.len() as u64 <= RECORD_LIMIT,
+            "Skill entry ownership record exceeds the size limit"
+        );
+        Ok(text)
+    }
     fn save_manifest(path: &Path, manifest: &Manifest) -> Result<()> {
         // 直列化の失敗をリンク検査より先に返す従来の順序を保つため、先に文字列化する。
-        save_text(path, &serde_json::to_string(manifest)?)
+        save_text(path, &record_text(manifest)?)
     }
     fn finish_pending(state: &Path) -> Result<()> {
         let path = state.join("pending.json");
-        let text = read_text(&path, CONTENT_LIMIT)?;
+        let text = read_text(&path, RECORD_LIMIT)?;
         let destination = state.join("last-completed.json");
         reject_links(&destination)?;
         if destination.try_exists()? {
-            atomic_write(&destination, &text, None)?;
+            replace_record(&destination, &text)?;
         } else {
             publish_new(&destination, &text)?;
         }
@@ -2252,6 +2379,14 @@ mod codex_index {
         write_new(&temporary, text)?;
         super::migration::rename_no_replace(&temporary, path)
     }
+    /// 記録にフォルダー `relative` 配下のファイルがあるか。
+    fn has_descendant(files: &BTreeMap<String, String>, relative: &str) -> bool {
+        let prefix = format!("{relative}/");
+        files
+            .range(prefix.clone()..)
+            .next()
+            .is_some_and(|(path, _)| path.starts_with(&prefix))
+    }
     fn remove_owned_tree(root: &Path, path: &Path, files: &BTreeMap<String, String>) -> Result<()> {
         reject_links(path)?;
         for entry in fs::read_dir(path)? {
@@ -2263,7 +2398,7 @@ mod codex_index {
                 .replace('\\', "/");
             if path.is_dir() {
                 ensure!(
-                    files.keys().any(|p| p.starts_with(&format!("{relative}/"))),
+                    has_descendant(files, &relative),
                     "Unknown directory in retired skill entry index"
                 );
                 remove_owned_tree(root, &path, files)?;
@@ -2305,7 +2440,7 @@ mod codex_index {
                 .replace('\\', "/");
             if entry.file_type()?.is_dir() {
                 ensure!(
-                    files.keys().any(|p| p.starts_with(&format!("{relative}/"))),
+                    has_descendant(files, &relative),
                     "Unknown directory in skill entry export: {relative}"
                 );
                 validate_tree(root, &path, files)?;
@@ -2831,11 +2966,16 @@ use std::{
 
 const CONTENT_LIMIT: u64 = 2 * 1024 * 1024;
 const FILE_LIMIT: u64 = 1024 * 1024;
+/// 所有記録（manifest・pending・staged・last-completed・links）の上限。
+/// 入口の件数に比例して本文の上限を超えるため分ける。書込み側も同じ値で拒否する。
+const RECORD_LIMIT: u64 = 64 * 1024 * 1024;
 const SOURCE_DISPLAY_NAME_PREFIX: &str = "source_display_name:";
-/// 最後の走査でフォルダー自体を開けなかったソースの印（`source_unavailable:<alias>`）。
-/// 走査の操作ロック内でだけ書き、画面の描画では読むだけにする（描画のたびに
+/// フォルダー自体を開けなかったソースの印（`source_unavailable:<alias>`）。走査と入口同期が付け、
+/// 走査（と管理から外す操作）だけが消す。操作ロック内でだけ書き、画面の描画では読むだけにする（描画のたびに
 /// 切断中のドライブを調べて固まるのを避ける）。
 const SOURCE_UNAVAILABLE_PREFIX: &str = "source_unavailable:";
+/// 「MCP検索だけで使う」の設定キー（値は `1`）。
+const SEARCH_ONLY_KEY: &str = "search_only";
 
 struct WriteGuard<'a> {
     _file: fs::File,
@@ -2881,6 +3021,8 @@ pub fn default_devin_config_dir(home: &Path) -> PathBuf {
 
 #[derive(Clone)]
 pub struct Library {
+    /// 同期が戻ったフォルダーを走査したとき、監視を張り直させる通知。
+    pub(crate) rescan: std::sync::Arc<tokio::sync::Notify>,
     db: PathBuf,
     writer: Arc<Mutex<()>>,
 }
@@ -2969,6 +3111,7 @@ impl Library {
         let library = Self {
             db,
             writer: Arc::new(Mutex::new(())),
+            rescan: Default::default(),
         };
         library.connection()?.execute_batch("PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS sources(alias TEXT PRIMARY KEY,path TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1);
@@ -3152,6 +3295,7 @@ impl Library {
         if inconclusive && settings.mode == "auto" {
             Self::save_directory(&tx, &settings)?;
             self.scan_on(&tx)?;
+            rebuild_fts(&tx)?;
             tx.commit()?;
             return Ok(());
         }
@@ -3164,6 +3308,7 @@ impl Library {
         {
             Self::save_directory(&tx, &settings)?;
             self.scan_on(&tx)?;
+            rebuild_fts(&tx)?;
             tx.commit()?;
             return Ok(());
         }
@@ -3192,6 +3337,8 @@ impl Library {
             }
             Err(error) => return Err(error),
         }
+        // 起動時は索引を全体から作り直す。
+        rebuild_fts(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -3427,7 +3574,7 @@ impl Library {
         Ok(sources)
     }
     /// 読み取れないフォルダーの印を、値が変わるときだけ書く（変化のない同期・走査でDBを更新しない）。
-    /// 走査と入口同期の両方が、開けたかどうかをここへ記録する。
+    /// 走査が開けたかどうかを記録する。入口同期は開けなかったときに印を付けるだけで、消さない。
     fn record_source_availability(c: &Connection, alias: &str, unavailable: bool) -> Result<()> {
         let key = format!("{SOURCE_UNAVAILABLE_PREFIX}{alias}");
         let marked = setting(c, &key)?.is_some();
@@ -3684,10 +3831,39 @@ impl Library {
         tx.commit()?;
         Ok(())
     }
+    /// 手動の再スキャン。索引は全体を作り直す。
     pub fn scan(&self) -> Result<ScanReport> {
         let _guard = self.write_guard()?;
         self.ensure_no_pending_migration()?;
+        let c = self.connection()?;
+        let tx = c.unchecked_transaction()?;
+        let report = self.scan_rows(&tx)?;
+        rebuild_fts(&tx)?;
+        tx.commit()?;
+        Ok(report)
+    }
+    /// ファイル監視の走査。索引は変わった行だけを更新する。
+    pub(crate) fn scan_changes(&self) -> Result<ScanReport> {
+        let _guard = self.write_guard()?;
+        self.ensure_no_pending_migration()?;
         self.scan_locked(&self.connection()?)
+    }
+    /// 不在の印が付いたフォルダーが開けるようになっていれば、入口を出力する前に走査して
+    /// 行と印を戻し、監視を張り直させる。
+    fn rescan_returned_sources(&self, c: &Connection) -> Result<()> {
+        let marked: Vec<String> = c
+            .prepare_cached("SELECT s.path FROM sources s JOIN settings u ON u.key=(?1 || s.alias) WHERE s.active=1")?
+            .query_map([SOURCE_UNAVAILABLE_PREFIX], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let returned = marked.iter().any(|path| {
+            let path = Path::new(path);
+            reject_links(path).is_ok() && fs::read_dir(path).is_ok()
+        });
+        if returned {
+            self.scan_locked(c)?;
+            self.rescan.notify_one();
+        }
+        Ok(())
     }
     fn scan_locked(&self, c: &Connection) -> Result<ScanReport> {
         let tx = c.unchecked_transaction()?;
@@ -3696,6 +3872,13 @@ impl Library {
         Ok(report)
     }
     fn scan_on(&self, tx: &Connection) -> Result<ScanReport> {
+        let before = index_snapshot(tx)?;
+        let report = self.scan_rows(tx)?;
+        update_fts(tx, &before)?;
+        Ok(report)
+    }
+    /// 走査して行を更新する。検索索引は呼び出し側が更新する。
+    fn scan_rows(&self, tx: &Connection) -> Result<ScanReport> {
         self.refresh_repository_cache(tx)?;
         let sources = Self::source_rows_on(tx)?;
         let (owned_codex, uncertain, regions) = self.owned_codex_markers();
@@ -3710,9 +3893,34 @@ impl Library {
             let root = PathBuf::from(&source.path);
             let mut found = Vec::new();
             let mut blocked = Vec::new();
-            let result = reject_links(&root).and_then(|_| {
-                discover(&root, &mut found, &mut blocked, &excluded, &regions, false)
-            });
+            let mut walk = || {
+                found.clear();
+                blocked.clear();
+                let result = reject_links(&root).and_then(|_| {
+                    discover(&root, &mut found, &mut blocked, &excluded, &regions, false)
+                });
+                (result, blocked.clone())
+            };
+            let opens = || reject_links(&root).is_ok() && fs::read_dir(&root).is_ok();
+            let (mut result, mut seen) = walk();
+            // 走査が失敗したときだけ、フォルダー自体を開けないのか（移動・消失・切断）を確かめる。
+            // 部分的な読み取り失敗（子フォルダーの権限など）は対象外にし、入口同期の停止条件
+            // （`export_codex` の `read_dir`）と同じ基準で判定する。
+            let mut unavailable = result.is_err() && !opens();
+            // 開けるなら走査の途中で戻った可能性があるため、読めない範囲が前回と同じになるまで
+            // 最大2回読み直す（権限不足が続くだけなら1回で終わる）。
+            for _ in 0..2 {
+                if result.is_ok() || unavailable {
+                    break;
+                }
+                let (next, now) = walk();
+                let settled = now == seen;
+                (result, seen) = (next, now);
+                unavailable = result.is_err() && !opens();
+                if settled {
+                    break;
+                }
+            }
             for region in &regions {
                 if migration::overlaps(&root, region) {
                     let path = if migration::path_is_within(region, &root) {
@@ -3725,12 +3933,6 @@ impl Library {
                     }
                 }
             }
-            // 走査が失敗したときだけ、フォルダー自体を開けないのか（移動・消失・切断）を確かめて印を保存する。
-            // 部分的な読み取り失敗（子フォルダーの権限など）は対象外にし、入口同期の停止条件
-            // （`export_codex` の `read_dir`）と同じ基準で判定する。
-            let unavailable =
-                result.is_err() && (reject_links(&root).is_err() || fs::read_dir(&root).is_err());
-            Self::record_source_availability(tx, &source.alias, unavailable)?;
             // 部分読取失敗でも、既知の生成入口の旧索引を原本として残さない。
             // ループ内の固定SQLは prepare_cached で接続ごとに1回だけ準備する（実行順・トランザクションは不変）。
             for marker in &owned_codex {
@@ -3743,7 +3945,9 @@ impl Library {
                 }
             }
             // 部分的な読取失敗では未走査の行を消失扱いにせず、読めた兄弟を反映する。
-            if (result.is_ok() && blocked.is_empty()) || !root.is_dir() {
+            let gone = !root.is_dir();
+            unavailable |= gone;
+            if (result.is_ok() && blocked.is_empty()) || gone {
                 tx.execute(
                     "UPDATE skills SET missing=1,ignored=NULL WHERE source=?1",
                     [&source.alias],
@@ -3784,9 +3988,19 @@ impl Library {
                     .get(&relative.to_ascii_lowercase())
                     .and_then(|rows| choose_existing_id(rows, &live, &computed, &relative))
                     .unwrap_or(computed);
-                let (content, name, description, error) = Self::read_scanned(&relative, &path);
+                let mut scanned = Self::read_scanned(&relative, &path);
+                if scanned.3.is_some() {
+                    // 本文を読む間に切れてすぐ戻った行を、エラーのまま残さない。
+                    unavailable = unavailable || !opens();
+                    if !unavailable {
+                        scanned = Self::read_scanned(&relative, &path);
+                    }
+                }
+                let (content, name, description, error) = scanned;
                 if error.is_some() {
                     report.errors += 1;
+                    // 本文を読む間に切れた場合も、行がエラーのまま印なしで残らないようにする。
+                    unavailable = unavailable || !opens();
                 }
                 report.indexed += 1;
                 // 発見したスキルごとに実行されるため、固定SQLは prepare_cached で再利用する。
@@ -3807,9 +4021,10 @@ impl Library {
             }
             // 同名の兄弟は階層の浅い1件だけを採用する（既存の行も候補に含めるため部分走査でも安全）。
             Self::resolve_duplicates(tx, &source.alias)?;
+            // 走査中に一度でも開けなければ印を残す。戻っていれば次の同期の先頭の走査が外す。
+            Self::record_source_availability(tx, &source.alias, unavailable)?;
         }
         report.missing = tx.query_row("SELECT count(*) FROM skills k JOIN sources s ON s.alias=k.source WHERE s.active=1 AND k.missing=1 AND k.ignored IS NULL",[],|r|r.get::<_,i64>(0))? as usize;
-        rebuild_fts(tx)?;
         tx.execute("INSERT INTO settings(key,value) VALUES('indexed_at',CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[])?;
         Ok(report)
     }
@@ -3825,7 +4040,10 @@ impl Library {
             let ownership_blocked = regions
                 .iter()
                 .any(|region| migration::overlaps(&path, region));
-            let key = relative_key(root, &path).unwrap_or_default();
+            // 相対キーにできない範囲を空キーにすると全行に一致するため飛ばす。
+            let Ok(key) = relative_key(root, &path) else {
+                continue;
+            };
             let prefix = format!("{key}/");
             let message = if ownership_blocked {
                 "Skill entry index ownership is unverified; check index records and rescan"
@@ -4015,7 +4233,33 @@ impl Library {
         &self,
     ) -> Result<(Vec<RepositoryGroup>, usize)> {
         let c = self.connection()?;
-        Self::repository_groups_on(&c)
+        Self::repository_groups_on(&c, false)
+    }
+
+    /// 保存済みの取得元一覧で組み立てる（フォルダーを調べ直さない）。左列だけに使う画面向け。
+    /// 保存がない取得元だけは検出する。
+    pub(crate) fn saved_repository_groups(&self) -> Result<Vec<RepositoryGroup>> {
+        let c = self.connection()?;
+        Self::repository_groups_on(&c, true).map(|(groups, _)| groups)
+    }
+
+    /// 組み立て済みの取得元一覧から、スキルの所属を決める。判定できなければ `None`。
+    pub(crate) fn repository_selection_in(
+        groups: &[RepositoryGroup],
+        skill: &SkillSummary,
+    ) -> Option<RepositorySelection> {
+        let own = || groups.iter().filter(|group| group.source == skill.source);
+        if own().next().is_none() || own().any(|group| group.unknown) {
+            return None;
+        }
+        let repository = Self::repository_for(
+            &skill.relative_path,
+            own().map(|group| group.repository.as_str()),
+        );
+        Some(RepositorySelection {
+            repository_source: skill.source.clone(),
+            repository: repository.to_owned(),
+        })
     }
 
     fn repository_for<'a>(relative: &str, repositories: impl Iterator<Item = &'a str>) -> &'a str {
@@ -4058,12 +4302,22 @@ impl Library {
         Self::repository_urls_on(&c, &source).remove(repository)
     }
 
-    fn repository_groups_on(c: &Connection) -> Result<(Vec<RepositoryGroup>, usize)> {
+    fn repository_groups_on(
+        c: &Connection,
+        use_saved: bool,
+    ) -> Result<(Vec<RepositoryGroup>, usize)> {
         let mut groups: std::collections::BTreeMap<(String, String), RepositoryGroup> =
             Default::default();
         let mut roots = std::collections::BTreeMap::new();
         for source in Self::source_rows_on(c)? {
-            match Self::repository_roots(c, &source) {
+            let saved = use_saved
+                .then(|| setting_json(c, &Self::repository_cache_key(&source)))
+                .and_then(|saved| saved.ok().flatten());
+            let repositories = match saved {
+                Some(saved) => Ok(saved),
+                None => Self::repository_roots(c, &source),
+            };
+            match repositories {
                 Ok(repositories) => {
                     let mut urls = Self::repository_urls_on(c, &source);
                     for repository in &repositories {
@@ -4139,21 +4393,6 @@ impl Library {
         Ok((groups.into_values().collect(), error_count))
     }
 
-    pub fn repository_selection(&self, skill: &SkillSummary) -> Result<RepositorySelection> {
-        let c = self.connection()?;
-        let source = Self::source_rows_on(&c)?
-            .into_iter()
-            .find(|source| source.alias == skill.source)
-            .context("Source not found")?;
-        let roots = Self::repository_roots(&c, &source)?;
-        let repository =
-            Self::repository_for(&skill.relative_path, roots.iter().map(String::as_str)).to_owned();
-        Ok(RepositorySelection {
-            repository_source: skill.source.clone(),
-            repository,
-        })
-    }
-
     pub fn search_repository(
         &self,
         query: SearchQuery,
@@ -4200,6 +4439,14 @@ impl Library {
                 "取得元を確認できません。ソースの接続・権限を確認して再スキャンしてください。"
             );
         }
+        // 知らない方式は、全件扱いにせず失敗させる（不在の一括削除などの対象を広げない）。
+        ensure!(
+            query.policy.is_empty() || CodexSkillPolicy::from_mode(&query.policy).is_some(),
+            "呼び出し方式を選択してください。"
+        );
+        // MCPの検索は件数を使わないため、方式の条件がないときは設定を読まない。
+        let count_policies = !published_only || !query.policy.is_empty();
+        let mut policy_counts = PolicyCounts::default();
         let c = self.connection()?;
         let words: Vec<String> = query.q.split_whitespace().map(str::to_lowercase).collect();
         // 索引は本文の読み込みを絞るためだけに使う。名前などは曖昧一致するため、行は絞らない。
@@ -4267,6 +4514,18 @@ impl Library {
                     None => continue,
                 }
             };
+            if count_policies {
+                // 未設定は「検索のみ」。壊れた値はどの方式にも入れない。
+                let mode = match setting(&c, &format!("codex_policy:{}", s.id))? {
+                    None => CodexSkillPolicy::default().mode_name(),
+                    Some(value) => serde_json::from_str::<CodexSkillPolicy>(&value)
+                        .map_or("", |policy| policy.mode_name()),
+                };
+                policy_counts.add(mode);
+                if !query.policy.is_empty() && mode != query.policy {
+                    continue;
+                }
+            }
             matches.push((score, s));
         }
         let total = matches.len();
@@ -4303,6 +4562,7 @@ impl Library {
             skills,
             total,
             indexed_at,
+            policy_counts,
         })
     }
     /// 有効なソースに行があることだけをDBで確かめる（実パスは検査しない）。
@@ -4492,11 +4752,13 @@ impl Library {
         self.save_locked(id, expected_revision, content, "edit")
     }
     fn save_locked(&self, id: &str, expected: &str, content: &str, reason: &str) -> Result<()> {
+        // 画面の入力欄は改行をCRLFで送るため、上限はLFにした長さで先に確かめる。
+        let normalized = content.replace("\r\n", "\n");
         ensure!(
-            content.len() as u64 <= CONTENT_LIMIT,
+            normalized.len() as u64 <= CONTENT_LIMIT,
             "Content exceeds 2 MiB"
         );
-        let (name, description) = parse(content)?;
+        let (name, description) = parse(&normalized)?;
         let c = self.connection()?;
         let (root, path) = self.locate(&c, id)?;
         let missing = expected == "missing";
@@ -4520,9 +4782,28 @@ impl Library {
             );
             old
         };
+        // 復元は保存時のバイト列のまま戻し、編集は原本の改行（CRLFだけならCRLF、他はLF）へ合わせる。
+        let content = if reason == "restore" {
+            content.to_owned()
+        } else if !missing
+            && (old.replace("\r\n", "\n") == normalized
+                || lf_only(&old) == lf_only(&normalized) && parse(&old).is_ok())
+        {
+            // 単独のCRでヘッダーを読めない原本は、改行をそろえる保存で直るため変更として扱う。
+            return Ok(());
+        } else if old.contains("\r\n") && old.matches("\r\n").count() == old.matches('\n').count() {
+            normalized.replace('\n', "\r\n")
+        } else {
+            normalized
+        };
+        let content = content.as_str();
         if !missing && old == content {
             return Ok(());
         }
+        ensure!(
+            content.len() as u64 <= CONTENT_LIMIT,
+            "Content exceeds 2 MiB"
+        );
         // Commit a recoverable copy before changing the authoritative file.
         c.execute(
             "INSERT INTO history(skill_id,content,reason) VALUES(?1,?2,?3)",
@@ -4556,29 +4837,49 @@ impl Library {
         Ok(())
     }
     pub fn set_metadata(&self, id: &str, metadata: SkillMetadata) -> Result<()> {
+        self.update_metadata(
+            id,
+            Some(&metadata.tags),
+            Some(&metadata.category),
+            Some(metadata.published),
+        )
+    }
+    /// 管理情報のうち、指定した項目だけを書き換える。`None` の項目は書込みロック内の現在値を保つ。
+    ///
+    /// 公開の指定がなければ、公開の再検証をしない。
+    pub fn update_metadata(
+        &self,
+        id: &str,
+        tags: Option<&[String]>,
+        category: Option<&str>,
+        published: Option<bool>,
+    ) -> Result<()> {
         let _guard = self.write_guard()?;
         self.ensure_no_pending_migration()?;
         let c = self.connection()?;
-        if metadata.published {
+        if published == Some(true) {
             self.locate(&c, id)?;
         } else {
             // 非公開化は実パスを検査せず、行の存在だけをDBで確かめる（読めない名前の行も戻せる）。
             Self::ensure_listed(&c, id)?;
         }
-        let tags = normalize_tags(&metadata.tags)?;
-        let category = metadata.category.trim();
-        ensure!(category.len() <= 200, "Category is too long");
+        let tags = tags.map(normalize_tags).transpose()?;
+        let category = category.map(str::trim);
+        ensure!(
+            category.is_none_or(|category| category.len() <= 200),
+            "Category is too long"
+        );
         let tx = c.unchecked_transaction()?;
-        if metadata.published {
+        if published == Some(true) {
             refresh_valid(&tx, id, &self.locate(&tx, id)?.1)?;
         }
         tx.execute(
-            "UPDATE skills SET tags=?2,category=?3,published=?4 WHERE id=?1",
+            "UPDATE skills SET tags=COALESCE(?2,tags),category=COALESCE(?3,category),published=COALESCE(?4,published) WHERE id=?1",
             params![
                 id,
-                serde_json::to_string(&tags)?,
+                tags.map(|tags| serde_json::to_string(&tags)).transpose()?,
                 category,
-                metadata.published
+                published
             ],
         )?;
         refresh_fts(&tx, id)?;
@@ -4613,6 +4914,38 @@ impl Library {
         tx.commit()?;
         Ok(())
     }
+    /// 保存済みの管理情報（画面の非同期保存の応答用）。
+    pub(crate) fn stored_metadata(&self, id: &str) -> Result<SkillMetadata> {
+        // 保存した直後に重複で不採用になっても、保存できた値を返せるようにIDだけで読む。
+        let c = self.connection()?;
+        let (tags, category, published): (String, String, bool) = c.query_row(
+            "SELECT tags,category,published FROM skills WHERE id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        Ok(SkillMetadata {
+            tags: serde_json::from_str(&tags)?,
+            category,
+            published,
+        })
+    }
+    /// 使われているタグとカテゴリ（絞り込みの入力候補）。
+    pub(crate) fn facets(&self) -> Result<(Vec<String>, Vec<String>)> {
+        let c = self.connection()?;
+        let mut statement = c.prepare("SELECT k.tags,k.category FROM skills k JOIN sources s ON s.alias=k.source WHERE s.active=1 AND k.ignored IS NULL")?;
+        let mut tags = std::collections::BTreeSet::new();
+        let mut categories = std::collections::BTreeSet::new();
+        for row in
+            statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        {
+            let (raw, category) = row?;
+            tags.extend(serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default());
+            if !category.trim().is_empty() {
+                categories.insert(category.trim().to_owned());
+            }
+        }
+        Ok((tags.into_iter().collect(), categories.into_iter().collect()))
+    }
     pub fn forget_missing(
         &self,
         mut query: SearchQuery,
@@ -4626,26 +4959,42 @@ impl Library {
         let _guard = self.write_guard()?;
         self.ensure_no_pending_migration()?;
         query.status = "missing".into();
-        query.source = selection.repository_source.clone();
+        if !selection.repository_source.is_empty() {
+            query.source = selection.repository_source.clone();
+        }
         let selection = (!selection.repository_source.is_empty()).then_some(selection);
         let matches = self.search_inner(query, false, selection, None, true)?;
         ensure!(
             matches.total == expected,
             "対象件数が変わりました。再読み込みしてください。"
         );
-        let ids: Vec<_> = matches.skills.into_iter().map(|skill| skill.id).collect();
+        let ids: Vec<_> = matches
+            .skills
+            .iter()
+            .map(|skill| skill.id.clone())
+            .collect();
         let c = self.connection()?;
         let tx = c.unchecked_transaction()?;
         // 接続障害・権限不足・復活したファイルを、不在として削除しない。
-        for id in &ids {
-            let (root, path) = self.locate(&tx, id)?;
-            fs::read_dir(&root)
-                .context("ソースを確認できません。接続・権限を確認してください。")?;
-            match fs::symlink_metadata(&path) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-                _ => bail!(
-                    "パスが存在するか不在を確認できないため、削除を中止しました。再スキャンしてください。"
-                ),
+        for skill in &matches.skills {
+            let checked = (|| -> Result<()> {
+                let (root, path) = self.locate(&tx, &skill.id)?;
+                fs::read_dir(&root)
+                    .context("ソースを確認できません。接続・権限を確認してください。")?;
+                match fs::symlink_metadata(&path) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    _ => bail!(
+                        "パスが存在するか不在を確認できないため、削除を中止しました。再スキャンしてください。"
+                    ),
+                }
+            })();
+            if let Err(error) = checked {
+                let folder = Self::source_display_name_on(&tx, &skill.source)?;
+                let target = format!("{folder}/{}", skill.relative_path);
+                let reason = format!("{error:#}");
+                return Err(anyhow::anyhow!(
+                    "削除を中止しました（対象: {target}）: {reason}"
+                ));
             }
         }
         // 固定SQLをループの外で1回だけ準備し、件数分の再コンパイルを省く（設定の削除は準備済み文の使い回し）。
@@ -4679,17 +5028,84 @@ impl Library {
         add_tags: &[String],
         codex: Option<CodexSkillPolicy>,
     ) -> Result<()> {
+        self.bulk_settings_recorded(ids, published, add_tags, codex)
+            .map(drop)
+    }
+    /// `bulk_settings` と同じ変更を行い、取り消しに使う記録を返す。
+    pub fn bulk_settings_recorded(
+        &self,
+        ids: &[String],
+        published: Option<bool>,
+        add_tags: &[String],
+        codex: Option<CodexSkillPolicy>,
+    ) -> Result<BulkRecord> {
         let _guard = self.write_guard()?;
         self.ensure_no_pending_migration()?;
         let additions = normalize_tags(add_tags)?;
         let c = self.connection()?;
         let tx = c.unchecked_transaction()?;
-        self.bulk_settings_on(&tx, ids, published, &additions, codex.as_ref())?;
-        rebuild_fts(&tx)?;
+        let items = self.bulk_settings_on(&tx, ids, published, &additions, codex.as_ref())?;
         tx.commit()?;
-        Ok(())
+        Ok(BulkRecord {
+            published,
+            add_tags: additions,
+            codex,
+            items,
+        })
+    }
+    /// 検索条件に一致する全ページのスキルへ一括設定し、(記録, 対象外の件数) を返す。
+    ///
+    /// 条件は書込みロック内で解き直し、総数が画面の `expected` と違えば何も保存しない。
+    /// 不在・読み取りエラーの行は対象外にする。公開の再検証が1件でも失敗したら全件を取り消す。
+    pub fn bulk_matching(
+        &self,
+        mut query: SearchQuery,
+        selection: RepositorySelection,
+        expected: usize,
+        published: Option<bool>,
+        add_tags: &[String],
+        codex: Option<CodexSkillPolicy>,
+    ) -> Result<(BulkRecord, usize)> {
+        let _guard = self.write_guard()?;
+        self.ensure_no_pending_migration()?;
+        let additions = normalize_tags(add_tags)?;
+        if query.status.is_empty() {
+            query.status = "present".into();
+        }
+        if !selection.repository_source.is_empty() {
+            query.source = selection.repository_source.clone();
+        }
+        let selection = (!selection.repository_source.is_empty()).then_some(selection);
+        let matches = self.search_inner(query, false, selection, None, true)?;
+        ensure!(
+            matches.total == expected,
+            "対象件数が変わりました。再読み込みしてください。"
+        );
+        let ids: Vec<String> = matches
+            .skills
+            .into_iter()
+            .filter(|skill| !skill.missing && skill.error.is_none())
+            .map(|skill| skill.id)
+            .collect();
+        ensure!(
+            !ids.is_empty(),
+            "設定を変更できるスキルがありません。再スキャンしてください。"
+        );
+        let skipped = expected - ids.len();
+        let c = self.connection()?;
+        let tx = c.unchecked_transaction()?;
+        let items = self.bulk_settings_on(&tx, &ids, published, &additions, codex.as_ref())?;
+        tx.commit()?;
+        let record = BulkRecord {
+            published,
+            add_tags: additions,
+            codex,
+            items,
+        };
+        Ok((record, skipped))
     }
 
+    /// 一括設定の本体。実際に値が変わったスキルの前後の値を返す。
     fn bulk_settings_on(
         &self,
         c: &Connection,
@@ -4697,9 +5113,15 @@ impl Library {
         published: Option<bool>,
         additions: &[String],
         codex: Option<&CodexSkillPolicy>,
-    ) -> Result<()> {
+    ) -> Result<Vec<undo::BulkChange>> {
+        let before = index_snapshot(c)?;
         let mut touched: HashSet<String> = HashSet::new();
+        let mut changes = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
         for id in ids {
+            if !seen.insert(id) {
+                continue;
+            }
             if published == Some(true) {
                 let (_, path) = self.locate(c, id)?;
                 touched.extend(refresh_valid_deferred(c, id, &path)?);
@@ -4713,6 +5135,7 @@ impl Library {
                 .prepare_cached("SELECT tags,published FROM skills WHERE id=?1")?
                 .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
             let mut tags: Vec<String> = serde_json::from_str(&raw)?;
+            let old_tags = normalize_tags(&tags)?;
             tags.extend(additions.iter().cloned());
             let tags = normalize_tags(&tags)?;
             c.prepare_cached("UPDATE skills SET tags=?2,published=?3 WHERE id=?1")?
@@ -4721,19 +5144,30 @@ impl Library {
                     serde_json::to_string(&tags)?,
                     published.unwrap_or(old)
                 ])?;
+            let key = format!("codex_policy:{id}");
+            let old_policy = setting(c, &key)?;
+            let mut new_policy = old_policy.clone();
             if let Some(policy) = codex {
                 // 固定SQLは put 内の prepare_cached で接続ごとに1回だけ準備される。
-                put(
-                    c,
-                    &format!("codex_policy:{id}"),
-                    &serde_json::to_string(policy)?,
-                )?;
+                let value = serde_json::to_string(policy)?;
+                put(c, &key, &value)?;
+                new_policy = Some(value);
+            }
+            let change = undo::BulkChange {
+                id: id.clone(),
+                published: (old, published.unwrap_or(old)),
+                tags: (old_tags, tags),
+                policy: (old_policy, new_policy),
+            };
+            if change.changed() {
+                changes.push(change);
             }
         }
         for source in touched {
             Self::resolve_duplicates(c, &source)?;
         }
-        Ok(())
+        update_fts(c, &before)?;
+        Ok(changes)
     }
 
     pub fn bulk_repository_settings(
@@ -4742,6 +5176,16 @@ impl Library {
         published: Option<bool>,
         codex: Option<CodexSkillPolicy>,
     ) -> Result<(usize, usize)> {
+        self.bulk_repository_settings_recorded(selections, published, codex)
+            .map(|(updated, skipped, _)| (updated, skipped))
+    }
+    /// `bulk_repository_settings` と同じ変更を行い、件数と取り消しに使う記録を返す。
+    pub fn bulk_repository_settings_recorded(
+        &self,
+        selections: &[RepositorySelection],
+        published: Option<bool>,
+        codex: Option<CodexSkillPolicy>,
+    ) -> Result<(usize, usize, BulkRecord)> {
         ensure!(!selections.is_empty(), "取得元を選択してください。");
         ensure!(
             published.is_some() || codex.is_some(),
@@ -4751,7 +5195,7 @@ impl Library {
         self.ensure_no_pending_migration()?;
         let c = self.connection()?;
         let tx = c.unchecked_transaction()?;
-        let (groups, _) = Self::repository_groups_on(&tx)?;
+        let (groups, _) = Self::repository_groups_on(&tx, false)?;
         let scopes: HashSet<_> = selections
             .iter()
             .map(|selection| {
@@ -4810,10 +5254,15 @@ impl Library {
             !ids.is_empty(),
             "設定を変更できるスキルがありません。再スキャンしてください。"
         );
-        self.bulk_settings_on(&tx, &ids, published, &[], codex.as_ref())?;
-        rebuild_fts(&tx)?;
+        let items = self.bulk_settings_on(&tx, &ids, published, &[], codex.as_ref())?;
         tx.commit()?;
-        Ok((ids.len(), skipped))
+        let record = BulkRecord {
+            published,
+            add_tags: Vec::new(),
+            codex,
+            items,
+        };
+        Ok((ids.len(), skipped, record))
     }
     pub fn restore(&self, id: &str, history_id: i64, expected_revision: &str) -> Result<()> {
         let _guard = self.write_guard()?;
@@ -4831,6 +5280,7 @@ impl Library {
     pub fn create_skill(&self, source: &str, relative_dir: &str, content: &str) -> Result<String> {
         let _guard = self.write_guard()?;
         self.ensure_no_pending_migration()?;
+        let content = &content.replace("\r\n", "\n");
         ensure!(
             content.len() as u64 <= CONTENT_LIMIT,
             "Content exceeds 2 MiB"
@@ -4854,6 +5304,8 @@ impl Library {
             )
             .context("Source not found")?;
         let root = PathBuf::from(root);
+        // 移動・切断した登録フォルダーを、作成のついでに作り直さない。
+        fs::read_dir(&root).context("Cannot read source directory")?;
         let directory = safe_join(&root, relative_dir)?;
         ensure!(
             !directory.join("SKILL.md").exists(),
@@ -5066,14 +5518,80 @@ fn rebuild_fts(c: &Connection) -> Result<()> {
     c.execute("DELETE FROM skill_fts", [])?;
     insert_fts(c, None)
 }
+/// 1件の更新。対象の行を置き換え、同名の採用が入れ替わった行も索引の対象に合わせる。
 fn refresh_fts(c: &Connection, id: &str) -> Result<()> {
+    replace_fts(c, id)?;
+    c.execute(
+        "DELETE FROM skill_fts WHERE id IN(SELECT id FROM skills WHERE ignored IS NOT NULL)",
+        [],
+    )?;
+    let absent: Vec<String> = c
+        .prepare("SELECT id FROM skills WHERE ignored IS NULL EXCEPT SELECT id FROM skill_fts")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in absent {
+        insert_fts(c, Some(&id))?;
+    }
+    Ok(())
+}
+fn replace_fts(c: &Connection, id: &str) -> Result<()> {
     c.execute("DELETE FROM skill_fts WHERE id=?1", [id])?;
     insert_fts(c, Some(id))
 }
+/// 索引の内容を決める列。本文はリビジョンで代表し、末尾は索引の対象（不採用でない）か。
+type IndexedColumns = (String, String, String, String, String, bool);
+fn index_snapshot(c: &Connection) -> Result<HashMap<String, IndexedColumns>> {
+    Ok(
+        c.prepare("SELECT id,name,description,revision,tags,category,ignored IS NULL FROM skills")?
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    (
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ),
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?,
+    )
+}
+/// `id` は索引の列ではなく1行の削除が表全体の走査になるため、変更が多ければ全再構築する。
+const FTS_INCREMENTAL_LIMIT: usize = 32;
+/// `before` から変わった行だけ索引を更新し、索引と対象の行のIDが食い違えば作り直す。
+fn update_fts(c: &Connection, before: &HashMap<String, IndexedColumns>) -> Result<()> {
+    let after = index_snapshot(c)?;
+    let changed: Vec<&String> = after
+        .iter()
+        .filter(|(id, row)| before.get(*id) != Some(row))
+        .map(|(id, _)| id)
+        .chain(before.keys().filter(|id| !after.contains_key(*id)))
+        .collect();
+    if changed.len() > FTS_INCREMENTAL_LIMIT {
+        return rebuild_fts(c);
+    }
+    for id in changed {
+        replace_fts(c, id)?;
+    }
+    let indexed: Vec<String> = c
+        .prepare("SELECT id FROM skill_fts")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let rows = indexed.len();
+    let indexed: HashSet<String> = indexed.into_iter().collect();
+    let expected = after.values().filter(|row| row.5).count();
+    if rows != expected || after.iter().any(|(id, row)| row.5 && !indexed.contains(id)) {
+        rebuild_fts(c)?;
+    }
+    Ok(())
+}
 fn insert_fts(c: &Connection, id: Option<&str>) -> Result<()> {
     let sql = format!(
-        "SELECT id,name,description,content,tags,category FROM skills{}",
-        if id.is_some() { " WHERE id=?1" } else { "" }
+        "SELECT id,name,description,content,tags,category FROM skills WHERE ignored IS NULL{}",
+        if id.is_some() { " AND id=?1" } else { "" }
     );
     let mut rows = c.prepare(&sql)?;
     let mut insert = c.prepare("INSERT INTO skill_fts(id,name,description,content,tags,category) VALUES(?1,?2,?3,?4,?5,?6)")?;
@@ -5234,9 +5752,9 @@ fn normalize_tags(tags: &[String]) -> Result<Vec<String>> {
 /// frontmatter の入れ子の上限（解析後の木の深さ。数え方は `yaml_exceeds_nesting_limit` を参照）。
 ///
 /// 根拠: 通常のfrontmatter（name・description・metadata・allowed-tools のマップやリスト）は
-/// 実質10段に届かない。一方、saphyr（0.3.3 で計測）は2 MiB スレッド（`spawn_blocking` の既定）で、
-/// ブロック列を深さ約8000まで入れ子にすると解析または木の解放でスタックあふれを起こす
-/// （深さ3000は通る）。上限64は通常の利用の数倍で、あふれる深さの100分の1以下に収まる。
+/// 実質10段に届かない。一方、saphyr 0.5.0 の読み込みと木の解放は入れ子1段ごとに再帰する。
+/// パーサー側の上限（ブロック形式は既定256段。親と同じ字下げの列は数えない。エイリアス展開は512段）は
+/// 総段数やスタックに収まることを保証しないため、アプリでも上限を持つ。64は通常の利用の数倍に当たる。
 const YAML_NESTING_LIMIT: usize = 64;
 /// 解析後のYAMLの木の深さが上限を超えるかを、パーサーのイベント列を数えて判定する。
 ///
@@ -5331,12 +5849,19 @@ fn frontmatter_yaml(content: &str) -> Result<String> {
         yaml.push('\n');
     }
     ensure!(closed, "Unclosed YAML frontmatter");
-    // saphyr はブロック形式の入れ子と木の解放に深さ制限を持たない。解析の前に入れ子を見積もり、
+    // saphyr の上限は総段数を抑えないため、解析の前に入れ子を数え、
     // 上限を超える入力は通常の不正frontmatterとして扱う（スタックあふれによる異常終了を防ぐ）。
-    ensure!(
-        !yaml_exceeds_nesting_limit(&yaml),
-        "YAMLヘッダーの入れ子が深すぎます（上限{YAML_NESTING_LIMIT}段）。項目の階層を浅くしてください"
-    );
+    if yaml_exceeds_nesting_limit(&yaml) {
+        return Err(FrontmatterError {
+            message: format!(
+                "YAMLヘッダーの入れ子が深すぎます（上限{YAML_NESTING_LIMIT}段）。項目の階層を浅くしてください"
+            ),
+            english: format!(
+                "YAML header is nested too deeply (limit {YAML_NESTING_LIMIT} levels). Reduce the nesting"
+            ),
+        }
+        .into());
+    }
     Ok(yaml)
 }
 /// 原本のコマンド表から見つけた分岐（`/<スキル> <name>` として呼べるもの）。
@@ -5560,6 +6085,24 @@ fn detect_subcommands(content: &str, skill_dir: &Path) -> Vec<Subcommand> {
         .collect();
     if found.len() >= 2 { found } else { Vec::new() }
 }
+/// frontmatter の失敗。画面と保存するエラー文は日本語、MCPは英語を使う。
+#[derive(Debug)]
+struct FrontmatterError {
+    message: String,
+    english: String,
+}
+impl std::fmt::Display for FrontmatterError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for FrontmatterError {}
+/// MCPへ返す英語のエラー文。
+pub(crate) fn mcp_error_message(error: &anyhow::Error) -> String {
+    error
+        .downcast_ref::<FrontmatterError>()
+        .map_or_else(|| error.to_string(), |e| e.english.clone())
+}
 /// `parse` が作るYAMLヘッダーのエラー文から、SKILL.md上の行番号を取り出す。
 /// 画面で編集欄の該当行へ移動する入口に使う。他のエラーでは `None`。
 pub fn yaml_error_line(error: &str) -> Option<usize> {
@@ -5567,16 +6110,30 @@ pub fn yaml_error_line(error: &str) -> Option<usize> {
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
     digits.parse().ok().filter(|line| *line > 0)
 }
+
+/// 編集欄で選ぶ行の範囲（開始, 終了）。閉じ忘れは次の行で検出されることがあるため、
+/// 項目名の重複以外は直前の行も含める。1行目の `---` は含めない。
+pub fn yaml_error_range(error: &str) -> Option<(usize, usize)> {
+    let line = yaml_error_line(error)?;
+    if line <= 2 || error.contains("項目名が重複") {
+        Some((line, line))
+    } else {
+        Some((line - 1, line))
+    }
+}
 fn parse(content: &str) -> Result<(String, String)> {
     let yaml = frontmatter_yaml(content)?;
     let docs = saphyr::Yaml::load_from_str(&yaml).map_err(|error| {
         // YAMLから除いた先頭の「---」を補い、SKILL.md上の位置を表示する。
         let line = error.marker().line() + 1;
         let column = error.marker().col() + 1;
-        let reason = if error.info() == "duplicated key in mapping" {
-            "項目名が重複しています。同じ階層では項目名を1つにしてください"
+        let (reason, english_reason) = if error.info() == "duplicated key in mapping" {
+            (
+                "項目名が重複しています。同じ階層では項目名を1つにしてください",
+                "duplicated key; use each key once per level",
+            )
         } else {
-            error.info()
+            (error.info(), error.info())
         };
         let excerpt: String = content
             .lines()
@@ -5586,14 +6143,23 @@ fn parse(content: &str) -> Result<(String, String)> {
             .chars()
             .take(160)
             .collect();
-        anyhow::anyhow!(
-            "YAMLヘッダーのエラー（SKILL.md の{line}行目・{column}列目）: {reason}{}",
+        let quoted = |label: &str| {
             if excerpt.is_empty() {
                 String::new()
             } else {
-                format!("。該当行: {excerpt}")
+                format!("{label}{excerpt}")
             }
-        )
+        };
+        FrontmatterError {
+            message: format!(
+                "YAMLヘッダーのエラー（SKILL.md の{line}行目・{column}列目）: {reason}{}",
+                quoted("。該当行: ")
+            ),
+            english: format!(
+                "YAML header error (SKILL.md line {line}, column {column}): {english_reason}{}",
+                quoted(". Line: ")
+            ),
+        }
     })?;
     ensure!(docs.len() == 1, "Expected one YAML document");
     let doc = &docs[0];
@@ -5666,6 +6232,10 @@ fn plain_path(path: &Path) -> String {
         }
     }
     text
+}
+/// 無変更の判定だけに使う。入力欄は単独のCRもLFにするため、CRLF・CRをLFにそろえる。
+fn lf_only(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
 }
 fn reject_links(path: &Path) -> Result<()> {
     let absolute = if path.is_absolute() {
@@ -5785,6 +6355,7 @@ fn discover(
         anyhow::bail!("Skill entry index ownership is unverified");
     }
     let skill = dir.join("SKILL.md");
+    let mut absent = false;
     match fs::symlink_metadata(&skill) {
         Ok(meta) if meta.is_file() && !is_link(&meta) => {
             if !excluded.contains(&path_key(&skill)) {
@@ -5798,6 +6369,7 @@ fn discover(
             blocked.push(dir.to_path_buf());
             return Err(error.into());
         }
+        Err(_) => absent = true,
         _ => {}
     }
     let mut first_error = None;
@@ -5812,6 +6384,23 @@ fn discover(
             let meta = fs::symlink_metadata(entry.path()).inspect_err(|_| {
                 blocked.push(entry.path());
             })?;
+            // 確認では無かったのに一覧にあれば、その間にフォルダーが戻ったので、不在にせず拾う。
+            if absent
+                && entry.file_name().eq_ignore_ascii_case("SKILL.md")
+                && meta.is_file()
+                && !is_link(&meta)
+            {
+                // 綴りが違うときは、大文字小文字を区別しない環境で同じファイルを指すかを確かめ直す。
+                let skill = dir.join("SKILL.md");
+                if !excluded.contains(&path_key(&skill))
+                    && (entry.file_name() == "SKILL.md"
+                        || fs::symlink_metadata(&skill)
+                            .is_ok_and(|meta| meta.is_file() && !is_link(&meta)))
+                {
+                    absent = false;
+                    found.push(skill);
+                }
+            }
             if !is_link(&meta) && meta.is_dir() && !skipped(&entry.file_name().to_string_lossy()) {
                 discover(
                     &entry.path(),
@@ -5927,10 +6516,31 @@ fn auxiliary(
     }
     Ok(())
 }
+/// データフォルダー内の所有記録を置き換える。失敗しても自分の一時ファイルは残さない
+/// （再試行のたびに増えるため）。元のファイルが無くなった場合だけは残す。
+fn replace_record(path: &Path, content: &str) -> Result<()> {
+    let temporary = temporary_path(path);
+    replace_through(path, &temporary, content, None).inspect_err(|_| {
+        if path.exists() {
+            let _ = fs::remove_file(&temporary);
+        }
+    })
+}
+fn temporary_path(path: &Path) -> PathBuf {
+    path.with_file_name(format!(".skilvella-{}.tmp", uuid::Uuid::new_v4()))
+}
+/// スキルの本文を置き換える。失敗時の一時ファイルは復旧用に残す。
 fn atomic_write(path: &Path, content: &str, expected: Option<&str>) -> Result<()> {
+    replace_through(path, &temporary_path(path), content, expected)
+}
+fn replace_through(
+    path: &Path,
+    temporary: &Path,
+    content: &str,
+    expected: Option<&str>,
+) -> Result<()> {
     reject_links(path)?;
     let permissions = fs::metadata(path)?.permissions();
-    let temporary = path.with_file_name(format!(".skilvella-{}.tmp", uuid::Uuid::new_v4()));
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -5938,7 +6548,7 @@ fn atomic_write(path: &Path, content: &str, expected: Option<&str>) -> Result<()
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options.open(&temporary)?;
+    let mut file = options.open(temporary)?;
     file.write_all(content.as_bytes())?;
     #[cfg(target_os = "macos")]
     {
@@ -5970,7 +6580,7 @@ fn atomic_write(path: &Path, content: &str, expected: Option<&str>) -> Result<()
     }
     reject_links(path)?;
     #[cfg(not(windows))]
-    fs::rename(&temporary, path)?;
+    fs::rename(temporary, path)?;
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;

@@ -2228,3 +2228,427 @@ fn opening_an_old_database_adds_the_column_and_resolves_existing_duplicates() {
     );
     assert_eq!(ignored_ids(&base).len(), 2);
 }
+
+/// `alpha` と `beta` の2件を未公開で持つ環境。
+fn two_skills() -> (PathBuf, Library, PathBuf, String, String) {
+    let (base, library, source) = fixture();
+    let alpha = id(&library);
+    let beta = library
+        .create_skill("local", "beta", &skill("beta", "本文"))
+        .unwrap();
+    unpublish_all(&library);
+    (base, library, source, alpha, beta)
+}
+fn published_and_tags(l: &Library, id: &str) -> (bool, Vec<String>) {
+    let summary = l.detail(id, false).unwrap().summary;
+    (summary.published, summary.tags)
+}
+
+#[test]
+fn bulk_undo_restores_changed_items_and_keeps_later_edits() {
+    let (_base, library, _source, alpha, beta) = two_skills();
+    let command = CodexSkillPolicy::from_mode("command").unwrap();
+    let query = SearchQuery::default();
+    let (record, skipped) = library
+        .bulk_matching(
+            query,
+            RepositorySelection::default(),
+            2,
+            Some(true),
+            &["x".into()],
+            Some(command),
+        )
+        .unwrap();
+    assert_eq!((record.changed(), skipped), (2, 0));
+    library
+        .set_metadata(
+            &beta,
+            SkillMetadata {
+                tags: vec!["mine".into()],
+                category: String::new(),
+                published: true,
+            },
+        )
+        .unwrap();
+
+    assert_eq!(library.undo_bulk(&record).unwrap(), (1, 1));
+    assert_eq!(published_and_tags(&library, &alpha), (false, vec![]));
+    assert_eq!(
+        published_and_tags(&library, &beta),
+        (false, vec!["mine".to_owned()])
+    );
+    for id in [&alpha, &beta] {
+        assert_eq!(library.codex_policy(id).unwrap(), Default::default());
+    }
+}
+
+#[test]
+fn bulk_undo_skips_only_republication_of_unreadable_skills() {
+    let (_base, library, source, alpha, beta) = two_skills();
+    publish(&library, &alpha);
+    publish(&library, &beta);
+    let (record, _) = library
+        .bulk_matching(
+            SearchQuery::default(),
+            RepositorySelection::default(),
+            2,
+            Some(false),
+            &["y".into()],
+            None,
+        )
+        .unwrap();
+    fs::write(source.join("alpha/SKILL.md"), "no frontmatter\n").unwrap();
+
+    assert_eq!(library.undo_bulk(&record).unwrap(), (1, 1));
+    let (published, tags) = published_and_tags(&library, &alpha);
+    assert!(!published && !tags.contains(&"y".to_owned()));
+    let (published, tags) = published_and_tags(&library, &beta);
+    assert!(published && !tags.contains(&"y".to_owned()));
+}
+
+#[test]
+fn matching_bulk_cancels_on_stale_totals_or_failed_revalidation_and_filters_by_policy() {
+    let (base, library, source, alpha, beta) = two_skills();
+    // 1件でも公開の再検証に失敗すれば、全件を取り消す。
+    let original = fs::read_to_string(source.join("beta/SKILL.md")).unwrap();
+    fs::write(source.join("beta/SKILL.md"), "no frontmatter\n").unwrap();
+    let failed = library.bulk_matching(
+        SearchQuery::default(),
+        RepositorySelection::default(),
+        2,
+        Some(true),
+        &["x".into()],
+        None,
+    );
+    assert!(failed.is_err());
+    for id in [&alpha, &beta] {
+        assert_eq!(published_and_tags(&library, id), (false, vec![]));
+    }
+    fs::write(source.join("beta/SKILL.md"), original).unwrap();
+    let command = CodexSkillPolicy::from_mode("command").unwrap();
+    let all = RepositorySelection::default;
+    let stale = library.bulk_matching(
+        SearchQuery::default(),
+        all(),
+        1,
+        Some(true),
+        &["x".into()],
+        None,
+    );
+    assert!(stale.is_err());
+    for id in [&alpha, &beta] {
+        assert_eq!(published_and_tags(&library, id), (false, vec![]));
+    }
+
+    library
+        .bulk_settings(std::slice::from_ref(&alpha), None, &[], Some(command))
+        .unwrap();
+    let only = |policy: &str| {
+        library
+            .search(
+                SearchQuery {
+                    policy: policy.into(),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap()
+    };
+    let filtered = only("command");
+    assert_eq!(filtered.total, 1);
+    assert_eq!(filtered.skills[0].id, alpha);
+    assert_eq!(
+        (
+            filtered.policy_counts.command,
+            filtered.policy_counts.search
+        ),
+        (1, 1)
+    );
+    let (record, _) = library
+        .bulk_matching(
+            SearchQuery {
+                policy: "command".into(),
+                ..Default::default()
+            },
+            all(),
+            1,
+            Some(true),
+            &[],
+            None,
+        )
+        .unwrap();
+    assert_eq!(record.changed(), 1);
+    assert!(published_and_tags(&library, &alpha).0);
+    assert!(!published_and_tags(&library, &beta).0);
+
+    // 壊れた方式の値は、どの方式の件数にも絞り込みにも入れない。
+    let db = rusqlite::Connection::open(base.join("data/library.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE settings SET value='broken' WHERE key=?1",
+        [format!("codex_policy:{alpha}")],
+    )
+    .unwrap();
+    drop(db);
+    let counts = only("").policy_counts;
+    assert_eq!(
+        (counts.command, counts.search, only("command").total),
+        (0, 1, 0)
+    );
+}
+
+#[test]
+fn bulk_undo_unpublishes_rows_that_became_ignored_duplicates() {
+    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(".work/test-library")
+        .join(format!("undo-ignored-{}", uuid::Uuid::new_v4()));
+    let source = base.join("source");
+    let shallow = source.join("copy");
+    fs::create_dir_all(source.join("nested/alpha")).unwrap();
+    fs::write(
+        source.join("nested/alpha/SKILL.md"),
+        skill("alpha", "深い側"),
+    )
+    .unwrap();
+    let library = Library::open(&base.join("data")).unwrap();
+    library.add_source("local", &source).unwrap();
+    unpublish_all(&library);
+    let nested = id(&library);
+    let (record, _) = library
+        .bulk_matching(
+            SearchQuery::default(),
+            RepositorySelection::default(),
+            1,
+            Some(true),
+            &[],
+            None,
+        )
+        .unwrap();
+    fs::create_dir_all(&shallow).unwrap();
+    fs::write(shallow.join("SKILL.md"), skill("alpha", "浅い側")).unwrap();
+    library.scan().unwrap();
+    assert!(library.detail(&nested, false).is_err());
+
+    assert_eq!(library.undo_bulk(&record).unwrap(), (1, 0));
+    fs::remove_dir_all(&shallow).unwrap();
+    library.scan().unwrap();
+    assert!(!published_and_tags(&library, &nested).0);
+}
+
+#[test]
+fn forget_missing_from_one_folder_keeps_other_folders() {
+    let (base, library, source) = fixture();
+    let other = base.join("other");
+    fs::create_dir_all(other.join("beta")).unwrap();
+    fs::write(other.join("beta/SKILL.md"), skill("beta", "本文")).unwrap();
+    library.add_source("other", &other).unwrap();
+    fs::remove_file(source.join("alpha/SKILL.md")).unwrap();
+    fs::remove_file(other.join("beta/SKILL.md")).unwrap();
+    library.scan().unwrap();
+    let missing = |source: &str| SearchQuery {
+        source: source.into(),
+        status: "missing".into(),
+        ..Default::default()
+    };
+    let deleted = library
+        .forget_missing(missing("local"), RepositorySelection::default(), 1)
+        .unwrap();
+    assert_eq!(deleted, 1);
+    assert_eq!(library.search(missing("other"), false).unwrap().total, 1);
+}
+
+#[test]
+fn search_only_is_cleared_by_sync_targets() {
+    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(".work/test-library")
+        .join(format!("search-only-{}", uuid::Uuid::new_v4()));
+    let library = Library::open_for_user(&base.join("data"), &base.join("home"), None).unwrap();
+    library.set_search_only(true).unwrap();
+    assert!(library.search_only().unwrap());
+    library.set_search_only(false).unwrap();
+    assert!(!library.search_only().unwrap());
+
+    library.set_search_only(true).unwrap();
+    library.set_codex_enabled(true).unwrap();
+    assert!(!library.search_only().unwrap());
+    assert!(library.set_search_only(true).is_err());
+    library.set_codex_enabled(false).unwrap();
+    assert!(!library.search_only().unwrap());
+}
+
+/// 画面の入力欄は改行をCRLFで送るため、保存層が原本の改行へ合わせる。
+#[test]
+fn saving_follows_the_original_line_endings_and_restore_keeps_history_bytes() {
+    let (_base, library, source) = fixture();
+    let alpha = id(&library);
+    let file = source.join("alpha/SKILL.md");
+    let save = |content: &str| {
+        let revision = library.detail(&alpha, false).unwrap().revision;
+        library.save_content(&alpha, &revision, content)
+    };
+    let history = || library.detail(&alpha, false).unwrap().history;
+    let crlf = |text: &str| text.replace('\n', "\r\n");
+
+    // LF原本の無変更保存はバイト列も履歴も変えない。
+    let lf = fs::read_to_string(&file).unwrap();
+    save(&crlf(&lf)).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), lf);
+    assert!(history().is_empty());
+
+    // 混在の原本は、改行をそろえて同じ内容なら変えない。
+    let mixed = lf.replacen('\n', "\r\n", 2);
+    fs::write(&file, &mixed).unwrap();
+    save(&crlf(&lf)).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), mixed);
+    assert!(history().is_empty());
+
+    // 単独のCRを含む原本も、入力欄がCRをLFにしただけの保存では変えない。
+    let lone = lf.clone() + "a\rb\r\n";
+    fs::write(&file, &lone).unwrap();
+    save(&lone.replace("\r\n", "\n").replace('\r', "\n")).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), lone);
+    assert!(history().is_empty());
+
+    // CRLF原本はCRLFのまま保存し、無変更では何もしない。
+    let original = crlf(&lf);
+    fs::write(&file, &original).unwrap();
+    save(&original).unwrap();
+    save(&lf).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+    assert!(history().is_empty());
+    let edited = lf.replace("初版", "二版");
+    save(&edited).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), crlf(&edited));
+
+    // 復元は保存時のバイト列のまま戻す（直前の原本がLFでも改行を合わせない）。
+    fs::write(&file, &lf).unwrap();
+    let revision = library.detail(&alpha, false).unwrap().revision;
+    library.restore(&alpha, history()[0].id, &revision).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+
+    // 2 MiBの境界は、改行を合わせた後の長さで判定する。
+    fs::write(&file, &lf).unwrap();
+    let limit = 2 * 1024 * 1024;
+    let mut exact = lf.clone();
+    exact.push_str(&"a\n".repeat((limit - lf.len()) / 2));
+    exact.push_str(&"a".repeat(limit - exact.len()));
+    assert!(save(&crlf(&format!("{exact}a"))).is_err());
+    save(&crlf(&exact)).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), exact);
+
+    // 新しく作るスキルはLF。
+    library
+        .create_skill("local", "fresh", &crlf(&skill("fresh", "本文")))
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(source.join("fresh/SKILL.md")).unwrap(),
+        skill("fresh", "本文")
+    );
+
+    // 単独のCRでヘッダーを読めない原本は、入力欄の内容をそのまま保存すれば直る。
+    for broken in [lf.replacen('\n', "\r", 1), lf.replace('\n', "\r")] {
+        fs::write(&file, &broken).unwrap();
+        library.scan().unwrap();
+        assert!(
+            library
+                .detail(&alpha, false)
+                .unwrap()
+                .summary
+                .error
+                .is_some()
+        );
+        save(&crlf(&lf)).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), lf);
+        assert!(
+            library
+                .detail(&alpha, false)
+                .unwrap()
+                .summary
+                .error
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn creating_a_skill_does_not_rebuild_a_missing_folder() {
+    let (base, library, source) = fixture();
+    fs::rename(&source, base.join("parked")).unwrap();
+    let error = library
+        .create_skill("local", "new", &skill("new", "本文"))
+        .unwrap_err();
+    assert_eq!(error.to_string(), "Cannot read source directory");
+    assert!(!source.exists());
+}
+
+#[test]
+fn forget_missing_failures_name_the_folder_and_relative_path() {
+    let (base, library, source) = fixture();
+    fs::remove_dir_all(source.join("alpha")).unwrap();
+    library.scan().unwrap();
+    fs::create_dir_all(base.join("elsewhere")).unwrap();
+    skilvella::library::create_directory_link(&base.join("elsewhere"), &source.join("alpha"))
+        .unwrap();
+    library.set_source_display_name("local", "手元").unwrap();
+    let error = library
+        .forget_missing(SearchQuery::default(), RepositorySelection::default(), 1)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("手元/alpha/SKILL.md"), "{error}");
+
+    // フォルダーごと読めない場合は、OSの原因も詳細に残す。
+    fs::rename(&source, base.join("parked")).unwrap();
+    let error = library
+        .forget_missing(SearchQuery::default(), RepositorySelection::default(), 1)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("権限を確認してください。: "), "{error}");
+}
+
+#[test]
+fn index_updates_touch_only_changed_rows_and_skip_ignored_duplicates() {
+    let (base, library, source, alpha, beta) = two_skills();
+    let db = rusqlite::Connection::open(base.join("data/library.sqlite3")).unwrap();
+    let indexed = |id: &str| -> Vec<String> {
+        let mut statement = db
+            .prepare("SELECT content FROM skill_fts WHERE id=?1")
+            .unwrap();
+        statement
+            .query_map([id], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let mark = || {
+        db.execute(
+            "UPDATE skill_fts SET content='sentinel' WHERE id=?1",
+            [&alpha],
+        )
+        .unwrap();
+    };
+    mark();
+    let one = std::slice::from_ref(&beta);
+    let command = CodexSkillPolicy::from_mode("command").unwrap();
+    library
+        .bulk_settings(one, None, &[], Some(command))
+        .unwrap();
+    library
+        .bulk_settings(one, None, &["tag".into()], None)
+        .unwrap();
+    assert_eq!(indexed(&alpha), ["sentinel"]);
+    // 手動の再スキャンは全再構築する。
+    library.scan().unwrap();
+    assert_ne!(indexed(&alpha), ["sentinel"]);
+
+    // 不採用の重複は索引に入れず、採用が入れ替われば索引も入れ替わる。
+    write_skill(&source, "nested/deep/beta", "beta");
+    library.scan().unwrap();
+    let ignored = ignored_ids(&base);
+    assert_eq!(ignored.len(), 1);
+    assert!(indexed(&ignored[0]).is_empty());
+    let revision = library.detail(&beta, false).unwrap().revision;
+    library
+        .save_content(&beta, &revision, &skill("renamed", "本文"))
+        .unwrap();
+    assert!(ignored_ids(&base).is_empty());
+    assert_eq!(indexed(&ignored[0]).len(), 1);
+}

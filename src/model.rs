@@ -6,6 +6,54 @@ pub struct CodexSkillPolicy {
     pub command: bool,
 }
 
+impl CodexSkillPolicy {
+    /// フォーム・URLで使う呼び出し方式の名前と値の対応。
+    pub const MODES: [(&'static str, bool, bool); 4] = [
+        ("search", false, false),
+        ("command", false, true),
+        ("automatic_only", true, false),
+        ("automatic", true, true),
+    ];
+
+    pub fn from_mode(mode: &str) -> Option<Self> {
+        Self::MODES.iter().find_map(|&(name, automatic, command)| {
+            (name == mode).then_some(Self { automatic, command })
+        })
+    }
+
+    /// `from_mode` の逆引き。
+    pub fn mode_name(&self) -> &'static str {
+        Self::MODES
+            .iter()
+            .find_map(|&(name, automatic, command)| {
+                (automatic == self.automatic && command == self.command).then_some(name)
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// 呼び出し方式ごとの件数。方式の条件を除いた検索条件に一致するスキルを数える。
+/// 保存値が壊れたスキルはどれにも数えない。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PolicyCounts {
+    pub search: usize,
+    pub command: usize,
+    pub automatic_only: usize,
+    pub automatic: usize,
+}
+
+impl PolicyCounts {
+    pub(crate) fn add(&mut self, mode: &str) {
+        match mode {
+            "search" => self.search += 1,
+            "command" => self.command += 1,
+            "automatic_only" => self.automatic_only += 1,
+            "automatic" => self.automatic += 1,
+            _ => {}
+        }
+    }
+}
+
 /// 呼び出し入口の同期状態。設定はクライアントごとに別キーへ保存する。
 /// 名前は互換のためCodex時代のまま残し、他のクライアントでも同じ形を使う。
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -198,6 +246,8 @@ pub struct SearchQuery {
     #[serde(deserialize_with = "trimmed")]
     pub category: String,
     pub status: String,
+    /// 呼び出し方式（`CodexSkillPolicy::MODES` の名前）。空なら絞り込まない。
+    pub policy: String,
     pub limit: usize,
     pub offset: usize,
 }
@@ -226,6 +276,9 @@ pub struct SearchResults {
     pub skills: Vec<SkillSummary>,
     pub total: usize,
     pub indexed_at: String,
+    /// 画面の選択肢に添える件数。MCPの `search_skills` は構造体をそのまま返すため含めない。
+    #[serde(skip)]
+    pub policy_counts: PolicyCounts,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]

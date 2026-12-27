@@ -7,12 +7,9 @@
 mod line_exception;
 
 #[test]
-fn unix_epoch_is_1970_01_01() {
+fn converts_days_and_rejects_impossible_dates() {
     assert_eq!(line_exception::civil_from_days(0), (1970, 1, 1));
-}
-
-#[test]
-fn rejects_impossible_dates() {
+    assert_eq!(line_exception::civil_from_days(19_782), (2024, 2, 29));
     assert!(line_exception::parse_date("2026-02-31").is_none());
     assert!(line_exception::parse_date("2026-13-01").is_none());
     assert!(line_exception::parse_date("2024-02-29").is_some());

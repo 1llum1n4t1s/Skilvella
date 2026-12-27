@@ -2295,3 +2295,112 @@ fn duplicate_parent_names_prefix_the_derived_entries() {
     assert!(text.contains(&format!("name: \"{polish}\"")));
     assert!(text.contains(&format!("\"{id}\"")));
 }
+
+/// 所有記録は本文より大きくなるため、2 MiBを超えても読めて、中断した公開を復旧できる。
+#[test]
+fn ownership_records_larger_than_a_skill_body_still_recover() {
+    let (base, library, id) = setup();
+    publish(&library, &id, true);
+    library.set_codex_policy(&id, false, true).unwrap();
+    library
+        .set_clients_enabled(&[(SkillClient::Codex, true), (SkillClient::Claude, true)])
+        .unwrap();
+    library.set_codex_policy(&id, true, true).unwrap();
+    let padding = " ".repeat(3 * 1024 * 1024);
+    let pad = |from: &str, to: &str| {
+        let mut text = fs::read_to_string(base.join(from)).unwrap();
+        text.push_str(&padding);
+        fs::write(base.join(to), text).unwrap();
+    };
+    pad(
+        "data/codex-index/last-completed.json",
+        "data/codex-index/pending.json",
+    );
+    pad(
+        "data/codex-index/manifest.json",
+        "data/codex-index/manifest.json",
+    );
+    pad(
+        "data/claude-index/links.json",
+        "data/claude-index/links.json",
+    );
+    library.sync_codex_entries().unwrap();
+    assert!(!base.join("data/codex-index/pending.json").exists());
+    assert!(entry(&base, &id).join("SKILL.md").is_file());
+}
+
+/// 出力の実体が無ければ守る対象がないため、後から重なった管理フォルダーがあっても無効にできる。
+#[test]
+fn a_removed_entry_folder_can_be_disabled_after_a_source_covers_it() {
+    let (base, library, id) = setup();
+    publish(&library, &id, true);
+    library.set_codex_policy(&id, false, true).unwrap();
+    library.set_codex_enabled(true).unwrap();
+    let state = base.join("data/codex-index");
+    // 公開の途中で止まった記録も、移動が起きない状態なら復旧できる。
+    fs::copy(
+        state.join("last-completed.json"),
+        state.join("pending.json"),
+    )
+    .unwrap();
+    let agents = base.join("home/.agents/skills");
+    fs::remove_dir_all(agents.join("skilvella")).unwrap();
+    library.add_source("agents", &agents).unwrap();
+    library.set_codex_enabled(false).unwrap();
+    assert_eq!(library.codex_settings().unwrap().last_error, "");
+    assert!(!state.join("pending.json").exists());
+    assert_eq!(fs::read_dir(&agents).unwrap().count(), 0);
+}
+
+#[test]
+fn leftovers_of_an_interrupted_adoption_are_reclaimed_only_when_unedited() {
+    let skill = format!("{PIN_FRONT}{PIN_BODY}");
+    let (_base, library, pin) = pin_setup(&skill, None);
+    let skills = pin.parent().unwrap().to_owned();
+    let leftover = |content: Option<&str>| {
+        let path = skills.join(format!(".original-polish.adopt-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&path).unwrap();
+        if let Some(content) = content {
+            fs::write(path.join("SKILL.md"), content).unwrap();
+        }
+        path
+    };
+    let matching = leftover(Some(&skill));
+    let empty = leftover(None);
+    let edited = leftover(Some(&format!("{skill}mine\n")));
+    #[cfg(windows)]
+    fs::remove_dir(&pin).unwrap();
+    #[cfg(not(windows))]
+    fs::remove_file(&pin).unwrap();
+    library.sync_codex_entries().unwrap();
+    assert!(is_link(&pin));
+    assert!(!matching.exists() && !empty.exists());
+    assert!(edited.join("SKILL.md").is_file());
+}
+
+/// データフォルダーの所有記録の置換が失敗し続けても、一時ファイルを増やさない。
+#[cfg(windows)]
+#[test]
+fn a_locked_ownership_record_does_not_accumulate_temporary_files() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (base, library, id) = setup();
+    publish(&library, &id, true);
+    library.set_codex_policy(&id, false, true).unwrap();
+    library.set_codex_enabled(true).unwrap();
+    let state = base.join("data/codex-index");
+    let _locked = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(state.join("manifest.json"))
+        .unwrap();
+    library.set_codex_policy(&id, true, true).unwrap();
+    assert!(library.sync_codex_entries().is_err());
+    let temporaries = fs::read_dir(&state)
+        .unwrap()
+        .filter(|entry| {
+            let name = entry.as_ref().unwrap().file_name();
+            name.to_string_lossy().ends_with(".tmp")
+        })
+        .count();
+    assert_eq!(temporaries, 0);
+}

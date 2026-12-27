@@ -38,15 +38,18 @@ pub struct AppState {
     pub csrf: Arc<str>,
     pub rescan: Arc<tokio::sync::Notify>,
     pub shutdown: Arc<tokio::sync::Notify>,
+    /// 一括変更の取り消し記録。
+    pub(crate) bulk_undo: library::BulkUndoStore,
 }
 
 impl AppState {
     pub fn new(library: Library) -> Self {
         Self {
+            rescan: library.rescan.clone(),
             library,
             csrf: uuid::Uuid::new_v4().to_string().into(),
-            rescan: Arc::new(tokio::sync::Notify::new()),
             shutdown: Arc::new(tokio::sync::Notify::new()),
+            bulk_undo: Default::default(),
         }
     }
 
