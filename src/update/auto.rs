@@ -170,7 +170,7 @@ pub fn should_check(settings: &AutoUpdateSettings, now: u64) -> bool {
 }
 
 #[cfg(all(windows, feature = "windows-installer"))]
-pub use installer::{manual_check, restart_to_apply, spawn_background};
+pub use installer::{is_sole_instance, manual_check, restart_to_apply, spawn_background};
 
 /// Velopackを呼ぶ部分。Setup版のWindowsビルドだけがコンパイルする。
 #[cfg(all(windows, feature = "windows-installer"))]
@@ -184,22 +184,71 @@ mod installer {
     /// `*-full.nupkg` をここから配信する（[`UpdateManager`] は `releases.<channel>.json` を読む）。
     const FEED_URL: &str = "https://skilvella.kagayoi.com";
 
+    /// 更新情報の確認の上限。設定画面が応答を待つ45秒より先に失敗させる。
+    const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+    /// 配布物の取得の上限。低速回線でも取り切れる長さにする。
+    const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
     /// 更新元を作る。公開先を変えるときはこの関数だけを差し替える。
     ///
     /// `update-feed-test` 機能付きのビルドに限り、環境変数 `SKILVELLA_UPDATE_FEED_DIR` の
     /// ローカルフォルダーを更新元にできる（隔離したE2E検証用。本番ビルドにはこの分岐を残さない）。
-    fn update_source() -> Box<dyn UpdateSource> {
+    fn update_source(timeout: Duration) -> Box<dyn UpdateSource> {
         #[cfg(feature = "update-feed-test")]
         if let Some(directory) = std::env::var_os("SKILVELLA_UPDATE_FEED_DIR") {
             return Box::new(velopack::sources::FileSource::new(PathBuf::from(directory)));
         }
-        Box::new(velopack::sources::HttpSource::new(FEED_URL))
+        Box::new(http_source(FEED_URL, timeout))
+    }
+
+    /// Velopackの `HttpSource` は指定がなければ無制限に待つため、必ず上限を渡す。
+    /// 上限は接続から受信完了までの全体に掛かる。
+    fn http_source(url: &str, timeout: Duration) -> velopack::sources::HttpSource {
+        velopack::sources::HttpSource::new_with_options(
+            url,
+            velopack::HttpOptions {
+                TimeoutMilliseconds: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+                ..Default::default()
+            },
+        )
     }
 
     /// 導入済みでない実行ファイル（開発ビルドなど）ではここで失敗する。
-    fn manager() -> anyhow::Result<UpdateManager> {
-        UpdateManager::new_boxed(update_source(), None, None)
+    fn manager(timeout: Duration) -> anyhow::Result<UpdateManager> {
+        UpdateManager::new_boxed(update_source(timeout), None, None)
             .map_err(|error| anyhow::anyhow!("Velopack update manager is unavailable: {error}"))
+    }
+
+    /// 同じ導入先で動いているSkilvellaがほかに無ければ true。
+    ///
+    /// Velopackは適用の前に導入先のプロセスをすべて終了させるため、稼働中に2つ目を起動しただけで
+    /// 保存の途中の1つ目が落ち得る。その場合は起動時の自動適用を見送る（取得済みの更新は残る）。
+    /// 印の名前付きミューテックスは、プロセスの終了時にOSが必ず解放する。
+    pub fn is_sole_instance() -> bool {
+        let Ok(executable) = std::env::current_exe() else {
+            return true;
+        };
+        claim_instance(&executable.to_string_lossy())
+    }
+
+    fn claim_instance(executable: &str) -> bool {
+        use sha2::{Digest, Sha256};
+        use windows_sys::Win32::{
+            Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError},
+            System::Threading::CreateMutexW,
+        };
+        let digest = Sha256::digest(executable.to_lowercase().as_bytes());
+        let name: Vec<u16> = format!("Global\\Skilvella-{}", crate::sha256_hex(&digest))
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        // SAFETY: name はNUL終端で呼び出しの間有効。ハンドルは稼働中の印として、終了まで閉じない。
+        let (handle, error) = unsafe {
+            let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+            (handle, GetLastError())
+        };
+        // 権限の違うプロセスが先に作っていれば開けない。これも稼働中とみなす。
+        !(error == ERROR_ALREADY_EXISTS || handle.is_null() && error == ERROR_ACCESS_DENIED)
     }
 
     /// 確認・取得・適用の操作を直列化する。Velopackの取得も排他ロックを取るが、
@@ -220,11 +269,10 @@ mod installer {
     /// 成功（更新なしを含む）したときだけ確認時刻を記録し、失敗時は次の見直しで再試行する。
     fn background_once(data_dir: &Path) -> anyhow::Result<String> {
         let _operation = try_operation()?;
-        let manager = manager()?;
-        let message = match manager.check_for_updates()? {
+        let message = match manager(CHECK_TIMEOUT)?.check_for_updates()? {
             UpdateCheck::UpdateAvailable(info) => {
                 // 取得済みなら即座に戻る。取得はVelopackが.partialから原子的に確定する。
-                manager.download_updates(&info, None)?;
+                manager(DOWNLOAD_TIMEOUT)?.download_updates(&info, None)?;
                 format!(
                     "downloaded {}; it is applied at the next launch",
                     info.TargetFullRelease.Version
@@ -287,7 +335,7 @@ mod installer {
     /// 画面のJavaScriptが `supported` を検査するため、常に妥当な値を返す。
     pub fn manual_check() -> anyhow::Result<UpdateInfo> {
         let _operation = try_operation()?;
-        let manager = manager()?;
+        let manager = manager(CHECK_TIMEOUT)?;
         let current = manager.get_current_version_as_string();
         let (available, latest) = match manager.check_for_updates()? {
             UpdateCheck::UpdateAvailable(info) => (true, info.TargetFullRelease.Version.clone()),
@@ -313,15 +361,72 @@ mod installer {
     /// 終了経路の直前に限って使う（常駐中の自動取得では使わない）。
     pub fn restart_to_apply() -> anyhow::Result<()> {
         let _operation = try_operation()?;
-        let manager = manager()?;
-        let UpdateCheck::UpdateAvailable(info) = manager.check_for_updates()? else {
+        let UpdateCheck::UpdateAvailable(info) = manager(CHECK_TIMEOUT)?.check_for_updates()?
+        else {
             anyhow::bail!("The installed version is already current");
         };
+        let manager = manager(DOWNLOAD_TIMEOUT)?;
         manager.download_updates(&info, None)?;
         // 再起動後も同じ --data-dir / --port で動かすため、現在の引数をそのまま渡す。
         let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
         manager.wait_exit_then_apply_updates(&info.TargetFullRelease, false, true, args)?;
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use velopack::locator::VelopackLocatorConfig;
+
+        #[test]
+        fn only_the_first_instance_of_an_installation_is_sole() {
+            let install = format!(r"C:\Fixture-{}\current\skilvella.exe", uuid::Uuid::new_v4());
+            assert!(claim_instance(&install));
+            assert!(!claim_instance(&install.to_uppercase()));
+            assert!(claim_instance(&install.replace("Fixture", "Other")));
+        }
+
+        #[test]
+        fn a_silent_update_server_ends_the_check_with_an_error() {
+            // 接続は受け付けるが、何も返さないサーバー。
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let server = std::thread::spawn(move || listener.accept().unwrap());
+            let root = std::env::var_os("SKILVELLA_MIGRATION_TEST_ROOT")
+                .map(PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir)
+                .join(format!("auto-update-silent-{}", uuid::Uuid::new_v4()));
+            let current = root.join("current");
+            std::fs::create_dir_all(&current).unwrap();
+            std::fs::write(root.join("Update.exe"), b"").unwrap();
+            std::fs::write(
+                current.join("sq.version"),
+                "<package><metadata><id>Fixture</id><version>1.0.0</version><mainExe>fixture.exe</mainExe></metadata></package>",
+            )
+            .unwrap();
+            let locator = VelopackLocatorConfig {
+                RootAppDir: root.clone(),
+                UpdateExePath: root.join("Update.exe"),
+                PackagesDir: root.join("packages"),
+                ManifestPath: current.join("sq.version"),
+                CurrentBinaryDir: current,
+                IsPortable: true,
+            };
+            let source = http_source(&url, Duration::from_millis(500));
+            let manager = UpdateManager::new_boxed(Box::new(source), None, Some(locator)).unwrap();
+
+            let (sender, receiver) = std::sync::mpsc::channel();
+            std::thread::spawn(move || sender.send(manager.check_for_updates().is_err()));
+            let failed = receiver.recv_timeout(Duration::from_secs(20));
+            // 接続を閉じてから後始末し、失敗時にも取得スレッドを残さない。
+            drop(server.join().unwrap());
+            std::fs::remove_dir_all(&root).unwrap();
+            assert_eq!(
+                failed,
+                Ok(true),
+                "the check did not stop within its time limit"
+            );
+        }
     }
 }
 

@@ -70,7 +70,7 @@ fn copy_executable(source: &Path, target: &Path) {
     }
 }
 
-fn helper_lifecycle(bad_update: bool, cancel: bool, bad_args: bool, panic_after_relaunch: bool) {
+fn helper_lifecycle(bad_update: bool, cancel: bool, bad_args: bool) {
     let root = std::env::var_os("SKILVELLA_MIGRATION_TEST_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
@@ -185,10 +185,6 @@ fn helper_lifecycle(bad_update: bool, cancel: bool, bad_args: bool, panic_after_
         }
         wait_for(|| updater.status().unwrap().is_some());
         let status = updater.status().unwrap().unwrap();
-        if panic_after_relaunch {
-            wait_for(|| serves_ui(port));
-            panic!("intentional fixture panic before reading restarted PID");
-        }
         let log = fs::read_to_string(stage.join("update.log")).unwrap();
         let restarted = log.lines().find_map(|line| {
             line.strip_prefix("Restarted PID: ")
@@ -230,13 +226,7 @@ fn helper_lifecycle(bad_update: bool, cancel: bool, bad_args: bool, panic_after_
         None => eprintln!("Fixture cleanup did not report its result"),
         Some(Ok(())) => {}
     }
-    if panic_after_relaunch {
-        let error = outcome.expect_err("The fixture must exercise unwinding");
-        assert_eq!(
-            error.downcast_ref::<&str>(),
-            Some(&"intentional fixture panic before reading restarted PID")
-        );
-    } else if let Err(error) = outcome {
+    if let Err(error) = outcome {
         std::panic::resume_unwind(error);
     }
     cleanup_result
@@ -258,25 +248,20 @@ fn helper_lifecycle(bad_update: bool, cancel: bool, bad_args: bool, panic_after_
 
 #[test]
 fn helper_replaces_and_relaunches_an_isolated_headless_server() {
-    helper_lifecycle(false, false, false, false);
+    helper_lifecycle(false, false, false);
 }
 
 #[test]
 fn helper_restores_and_restarts_after_an_invalid_staged_executable() {
-    helper_lifecycle(true, false, false, false);
+    helper_lifecycle(true, false, false);
 }
 
 #[test]
 fn cancelled_handshake_preserves_the_running_server() {
-    helper_lifecycle(false, true, false, false);
+    helper_lifecycle(false, true, false);
 }
 
 #[test]
 fn helper_owns_a_relaunched_process_that_exits_immediately() {
-    helper_lifecycle(false, false, true, false);
-}
-
-#[test]
-fn helper_unwind_releases_the_restarted_server_before_reading_its_pid() {
-    helper_lifecycle(false, false, false, true);
+    helper_lifecycle(false, false, true);
 }

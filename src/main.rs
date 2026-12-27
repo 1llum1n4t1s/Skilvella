@@ -66,7 +66,8 @@ fn options() -> anyhow::Result<Option<Options>> {
                     .with_context(|| locale::text("--port には番号が必要です"))?
                     .to_str()
                     .with_context(|| locale::text("ポート番号が不正です"))?
-                    .parse()?
+                    .parse()
+                    .with_context(|| locale::text("ポート番号が不正です"))?
             }
             Some("--no-watch") => options.watch = false,
             Some("--no-tray") => options.tray = false,
@@ -153,6 +154,8 @@ fn main() -> anyhow::Result<()> {
     windows_startup::attach_parent_console();
     #[cfg(all(windows, feature = "windows-installer"))]
     velopack::VelopackApp::build()
+        // 稼働中に2つ目を起動しても、更新の適用で1つ目を強制終了させない。
+        .set_auto_apply_on_startup(skilvella::update::auto::is_sole_instance())
         // インストール直後: サインイン時の自動起動をSetup版へ向ける（ZIP版の登録を引き継ぐ。
         // windows_startup::take_over_at_logon を参照）。高速フックはVelopackに時間制限があり、
         // 失敗してもインストールを止めないため、結果は無視する。

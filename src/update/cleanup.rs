@@ -73,15 +73,42 @@ pub fn spawn_background(data_dir: PathBuf) {
         });
 }
 
-/// 実行ファイル `target` の隣のステージと、データフォルダー内の一時ファイルを清掃する。
+/// 実行ファイル `target` の隣（Toolport配置では他の版のフォルダーも）のステージと、
+/// データフォルダー内の一時ファイルを清掃する。
 /// `now` を引数にするのは、テストが時間の経過を再現できるようにするため。
 pub fn sweep(target: &Path, data_dir: &Path, now: SystemTime) -> Report {
     let mut report = Report::default();
     if let Some(dir) = target.parent() {
         sweep_stages(dir, target, now, &mut report);
     }
+    sweep_other_toolport_versions(target, now, &mut report);
     sweep_settings_temporaries(data_dir, now, &mut report);
     report
+}
+
+/// Toolportランチャーの配置では、更新ステージは更新前の版のフォルダーに残り、以後の起動は
+/// 新しい版から行われる。同じランチャーが持つ他の版のステージも、同じ条件で片付ける
+/// （版のフォルダー自体と実行ファイルは残す）。
+fn sweep_other_toolport_versions(target: &Path, now: SystemTime, report: &mut Report) {
+    let Some((_, versions)) = super::toolport_launcher_layout(target) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(versions) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let is_version = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with('v') && super::version(name).is_ok());
+        // リンクになっている版のフォルダーは、ランチャーの外を指しうるので辿らない。
+        if !is_version || target.parent() == Some(dir.as_path()) || super::plain_path(&dir).is_err()
+        {
+            continue;
+        }
+        sweep_stages(&dir, &dir.join(super::executable_name()), now, report);
+    }
 }
 
 fn sweep_stages(dir: &Path, target: &Path, now: SystemTime, report: &mut Report) {
@@ -262,6 +289,11 @@ fn is_link(meta: &fs::Metadata) -> bool {
     false
 }
 
+// `mod tests` の中に置くと rustc と rustfmt で相対パスの基点が食い違うため、ファイル直下で読み込む。
+#[cfg(test)]
+#[path = "../../tests/support/link.rs"]
+mod link;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -413,6 +445,41 @@ mod tests {
         let f = Fixture::new("nolock");
         sweep(&f.target(), &f.data(), later(48));
         assert!(!f.root.join("bin").join(".skilvella-update.lock").exists());
+        // 実行ファイルの置き場やデータフォルダーが無くても、失敗として扱わない。
+        fs::remove_dir_all(f.root.join("bin")).unwrap();
+        let report = sweep(&f.target(), &f.root.join("no-such-data"), later(48));
+        assert!(report.removed.is_empty() && report.failed.is_empty());
+    }
+
+    #[test]
+    fn removes_stages_left_in_other_toolport_versions() {
+        let f = Fixture::new("toolport");
+        let versions = f.root.join("versions");
+        fs::create_dir_all(&versions).unwrap();
+        fs::write(f.root.join("Skilvella-Latest.ps1"), b"fixture").unwrap();
+        let stage_in = |dir: PathBuf| {
+            let stage = dir.join(format!("{STAGE_PREFIX}{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(&stage).unwrap();
+            fs::write(stage.join("new-binary"), b"x").unwrap();
+            stage
+        };
+        // 更新ステージは更新前の版のフォルダーに残り、清掃するのは新しい版の起動時。
+        let old = stage_in(versions.join("v1.0.1"));
+        let target = versions
+            .join("v1.0.2")
+            .join(super::super::executable_name());
+        fs::create_dir(versions.join("v1.0.2")).unwrap();
+        // 版の名前でないフォルダーと、リンクになっている版のフォルダーは見ない。
+        let other = stage_in(versions.join("backup"));
+        let outside = stage_in(f.root.join("outside"));
+        link::link_directory(&f.root.join("outside"), &versions.join("v1.0.0"));
+
+        let report = sweep(&target, &f.data(), later(25));
+
+        assert_eq!(report.removed, vec![old.clone()], "{report:?}");
+        assert!(report.failed.is_empty(), "{report:?}");
+        assert!(!old.exists());
+        assert!(other.is_dir() && outside.is_dir());
     }
 
     #[test]
@@ -443,16 +510,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn missing_directories_are_ignored() {
-        let f = Fixture::new("missing");
-        let target = f.target();
-        let data = f.root.join("no-such-data");
-        fs::remove_dir_all(f.root.join("bin")).unwrap();
-        let report = sweep(&target, &data, later(48));
-        assert!(report.removed.is_empty() && report.failed.is_empty());
-    }
-
     #[cfg(unix)]
     #[test]
     fn symlinked_stage_is_not_followed() {
@@ -478,13 +535,7 @@ mod tests {
         fs::write(outside.join("keep.txt"), b"x").unwrap();
         let stage = f.stage(&["plan.json"]);
         // 直下にリンクがあるステージは、リンク先に触れないよう丸ごと対象外にする。
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&outside, stage.join("managed-version")).unwrap();
-        #[cfg(windows)]
-        if std::os::windows::fs::symlink_dir(&outside, stage.join("managed-version")).is_err() {
-            // 権限がなければ作れない環境。シンボリックリンクの検査は他環境に任せる。
-            return;
-        }
+        link::link_directory(&outside, &stage.join("managed-version"));
         let report = sweep(&f.target(), &f.data(), later(48));
         assert!(report.removed.is_empty(), "{report:?}");
         assert!(stage.is_dir());
