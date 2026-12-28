@@ -725,7 +725,7 @@ async fn repository_selection_scopes_search_counts_and_pagination() {
             .iter()
             .any(|group| group.source == "standalone" && group.repository == "empty")
     );
-    // 最初の画面でもスキルを一覧し、取得元への入口はサイドバーと一括設定に残す。
+    // 最初の画面でもスキルを一覧し、取得元への入口はフォルダーのメニューと一括設定に残す。
     assert!(top.contains("skill-name"));
     assert!(top.contains("repository=repo-extra"));
     assert!(top.contains("repository=empty"));
@@ -733,7 +733,7 @@ async fn repository_selection_scopes_search_counts_and_pagination() {
     assert!(top.contains("repository=repo\""));
     assert!(top.contains("repository=\""));
     assert!(top.contains("現在のファイル: 51 · 見つからない: 1</span>"));
-    // 左の一覧は設定画面にも出し、ライブラリでは表示中の項目だけを選択中にする。
+    // フォルダーの一覧は設定画面にも出し、ライブラリでは表示中の項目だけを選択中にする。
     let folder_nav = |body: &str| {
         let start = body.find("<nav class=\"folder-nav\"").unwrap();
         body[start..start + body[start..].find("</nav>").unwrap()].to_owned()

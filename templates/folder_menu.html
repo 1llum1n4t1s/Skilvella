@@ -1,9 +1,7 @@
 {# 設定・詳細・新規作成からもフォルダーを直接開けるように、ライブラリと同じ一覧を出す。 #}
-<div class="sidebar">
-<details class="disclosure sidebar-fold" data-sidebar-fold open>
-  <summary>{{ locale.text("フォルダー") }}</summary>
-  <div class="sidebar-body">
+<details class="disclosure folder-menu" data-folder-menu>
+  {% include "folder_menu_summary.html" %}
+  <div class="folder-panel">
   {% include "folder_nav.html" %}
   </div>
 </details>
-</div>

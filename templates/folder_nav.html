@@ -1,5 +1,4 @@
-<nav class="folder-nav" aria-labelledby="folder-nav-heading">
-  <p id="folder-nav-heading" class="sidebar-title">{{ locale.text("フォルダー") }}</p>
+<nav class="folder-nav" aria-label="{{ locale.text("フォルダー") }}">
   <ul>
     <li><a href="/" {% if folder_nav.all_current %}aria-current="page"{% endif %}><span class="folder-label">{{ locale.text("すべてのスキル") }}</span><span class="count">{{ folder_nav.total }}</span></a></li>
     {% for f in folder_nav.folders %}

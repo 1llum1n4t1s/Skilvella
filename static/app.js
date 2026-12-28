@@ -1287,14 +1287,21 @@
     } catch { /* ストレージを利用できない場合は全体の一覧を開く。 */ }
   });
 
-  // 狭い幅ではフォルダーの枠を畳み、一覧を先に見せる。広い幅では常に開く。
-  // 空の状態や入力済みの値があるときは、狭い幅でも開いたままにする。
-  document.querySelectorAll("[data-sidebar-fold]").forEach(fold => {
-    const narrow = matchMedia("(max-width: 960px)");
-    const sync = () => { fold.open = !narrow.matches || fold.hasAttribute("data-keep-open"); };
-    sync();
-    narrow.addEventListener("change", sync);
-  });
+  // フォルダーのメニューは、外側を押す・外側へフォーカスを移す・Escape で閉じる。開閉そのものは details が担う。
+  const folderMenu = document.querySelector("[data-folder-menu]");
+  if (folderMenu) {
+    const closeOutside = target => { if (target instanceof Node && !folderMenu.contains(target)) folderMenu.open = false; };
+    document.addEventListener("pointerdown", event => closeOutside(event.target));
+    folderMenu.addEventListener("focusout", event => closeOutside(event.relatedTarget));
+    folderMenu.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || !folderMenu.open || event.isComposing) return;
+      event.preventDefault();
+      folderMenu.open = false;
+      folderMenu.querySelector("summary").focus();
+    });
+    // 「戻る」で復元したページに、開いたままのメニューを残さない。
+    window.addEventListener("pagehide", () => { folderMenu.open = false; });
+  }
 
   // 「＋ フォルダーを追加」「参照…」: Skilvella本体にOS標準のフォルダー選択ダイアログを開かせる。
   // ブラウザーからは絶対パスを取得できないため、選んだパスはサーバーから受け取る。

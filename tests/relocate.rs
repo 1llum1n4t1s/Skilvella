@@ -112,7 +112,7 @@ async fn unavailable_folder_is_shown_with_guidance_and_links_from_every_sync_war
     let folder_url = format!("/?source={}", f.alias);
 
     let library = page(&client, &format!("{}/", server.base)).await;
-    // サイドバーのバッジは読み上げられる説明を持ち、同期停止の警告から対象フォルダーへ案内する。
+    // フォルダーのメニューのバッジは読み上げられる説明を持ち、同期停止の警告から対象フォルダーへ案内する。
     assert!(
         library.contains("sr-only\">フォルダーを読み取れません"),
         "{library}"

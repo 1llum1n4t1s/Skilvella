@@ -1273,9 +1273,9 @@ async fn library_shows_filter_fold_and_bulk_bar_after_the_list() {
     assert!(body.contains("action=\"/bulk?"));
     assert!(body.contains("\" id=\"bulk-form\" class=\"bulk-bar\""));
     assert!(body.contains("id=\"selected-ids\"") && body.contains("name=\"codex_mode\""));
-    // 見出しは文書の先頭から h1 の順に並べ、サイドバーの見出しは見出し要素にしない。
+    // 見出しは文書の先頭から h1 の順に並べ、フォルダーのメニューの名前は見出し要素にしない。
     assert!(body.find("<h1>").unwrap() < body.find("<h2").unwrap_or(usize::MAX));
-    assert!(body.contains("<p id=\"folder-nav-heading\" class=\"sidebar-title\">"));
+    assert!(body.contains("<nav class=\"folder-nav\" aria-label=\"フォルダー\">"));
     // 即時絞り込みは入力欄の属性と状態欄で有効になる。JavaScriptが無くても従来の検索フォームのまま送信できる。
     assert!(body.contains("data-filter-input>"));
     assert!(body.contains("data-filter-status role=\"status\" aria-live=\"polite\" hidden>"));

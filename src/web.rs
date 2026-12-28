@@ -1033,7 +1033,7 @@ impl Notice {
         locale.text(key).to_owned()
     }
 }
-/// 左の列に出すフォルダーの一覧（`templates/folder_nav.html`）。ライブラリと設定の画面で使う。
+/// 上の帯のメニューに出すフォルダーの一覧（`templates/folder_nav.html`）。ライブラリ・設定・詳細・新規作成の画面で使う。
 ///
 /// フォルダー内にGitリポジトリなどの取得元が複数ある場合だけ、取得元を入れ子で示す。
 /// 以前は「ライブラリ（取得元）」と「フォルダー」を別画面にしていたが、
@@ -1113,6 +1113,16 @@ impl FolderNav {
             folders,
         }
     }
+    /// 閉じたメニューの見出しに出す警告の文言。読み取れないフォルダーを優先する。
+    fn warning(&self) -> Option<&'static str> {
+        if self.folders.iter().any(|f| f.unavailable) {
+            Some("フォルダーを読み取れません")
+        } else if self.folders.iter().any(|f| f.error_count > 0) {
+            Some("読み取りエラー・見つからない")
+        } else {
+            None
+        }
+    }
     /// 表示中のスキルの所属を、いちばん深い1項目だけに印を付けて示す。
     /// 取得元を入れ子で示していなければフォルダーに付ける。
     fn locate(&mut self, folder: &str, group: Option<&str>) {
@@ -1150,7 +1160,7 @@ fn group_label(locale: Locale, sources: &[Source], group: &RepositoryGroup) -> S
         group.repository.clone()
     }
 }
-/// 識別子を付けない表示名。サイドバーと見出しで使う。
+/// 識別子を付けない表示名。フォルダーの一覧と見出しで使う。
 fn source_name(sources: &[Source], alias: &str) -> String {
     sources
         .iter()

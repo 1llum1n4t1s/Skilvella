@@ -50,7 +50,7 @@ Entries live under each client's folder (such as `~/.claude/skilvella/skills`), 
 
 ## Display settings
 
-Change folder display names, the language (automatic or one of nine), and the theme. The buttons at the bottom of the left column (at the top in narrow windows) switch the theme too. CLI and tray follow `SKILVELLA_LANGUAGE`, then the locale.
+Change folder display names, the language (automatic or one of nine), and the theme. The buttons at the top right of the page switch the theme too. CLI and tray follow `SKILVELLA_LANGUAGE`, then the locale.
 
 ## Data and backups
 

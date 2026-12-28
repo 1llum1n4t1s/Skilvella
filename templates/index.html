@@ -2,32 +2,17 @@
 {% block library_current %}page{% endblock %}
 {% block new_skill_href %}{% if let Some(f) = folder %}{{ self.new_skill_url(f.alias) }}{% else %}/skills/new{% endif %}{% endblock %}
 {% block title %}{% if let Some(f) = folder %}{{ f.display_name }} · Skilvella{% else %}{{ locale.text("ライブラリ · Skilvella") }}{% endif %}{% endblock %}
-{% block rail %}
-<div class="sidebar">
-<details class="disclosure sidebar-fold" data-sidebar-fold open{% if sources.is_empty() || !add_path.is_empty() %} data-keep-open{% endif %}>
-  <summary>{{ locale.text("フォルダー") }}</summary>
-  <div class="sidebar-body">
+{% block folders %}
+<details class="disclosure folder-menu" data-folder-menu>
+  {% include "folder_menu_summary.html" %}
+  <div class="folder-panel with-tools">
   {% include "folder_nav.html" %}
-  <form method="post" action="/sources/add" class="add-folder stack" id="add-folder-form" data-folder-form>
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <button type="button" data-folder-browse data-submit hidden>{% include "icon_plus.html" %}{{ locale.text("フォルダーを追加") }}</button>
-    <details class="disclosure manual-path" data-folder-manual open>
-      <summary>{{ locale.text("パスを入力して追加") }}</summary>
-      <div class="stack">
-        <label>{{ locale.text("フォルダーの場所（絶対パス）") }}<input name="path" value="{{ self.display_path(add_path) }}" placeholder="{{ locale.text("例: D:\\Skills または /Users/you/Skills") }}" spellcheck="false" data-folder-path></label>
-        <div><button type="submit" data-busy="{{ locale.text("追加中…") }}">{{ locale.text("追加してスキャン") }}</button></div>
-      </div>
-    </details>
-    <p class="note" data-folder-status role="status" aria-live="polite"></p>
-  </form>
-  <details class="disclosure folder-help"><summary>{{ locale.text("フォルダー追加の説明") }}</summary><p class="note">{{ locale.text("SKILL.md を含むフォルダーを選ぶと、下の階層のスキルもまとめて読み込みます。ファイルは移動せず、読み取れた新しいスキルはMCPに公開されます。") }}</p></details>
-  <div class="sidebar-links">
+  <div class="folder-tools">
+    {% if !sources.is_empty() && add_path.is_empty() %}{% include "add_folder.html" %}{% endif %}
     <a href="/?status=missing" {% if query.status == "missing" && folder.is_none() %}aria-current="page"{% endif %}>{{ locale.text("存在しないスキルの登録を整理") }}</a>
-    <p class="note">{{ locale.text("MCP接続先") }} <code data-mcp-address>{{ locale.text("/mcp（この画面と同じ接続先）") }}</code></p>
   </div>
   </div>
 </details>
-</div>
 {% endblock %}
 {% block content %}
 <div class="library-main">
@@ -37,6 +22,7 @@
 </div>
 <div class="actions">{% if let Some(g) = group %}{% if let Some(url) = g.url %}<a class="button" href="{{ url }}" target="_blank" rel="noopener noreferrer">{{ locale.text("リポジトリを開く") }}</a>{% endif %}{% endif %}<form method="post" action="/scan"><input type="hidden" name="repository_source" value="{{ selection.repository_source }}"><input type="hidden" name="repository" value="{{ selection.repository }}"><input type="hidden" name="source" value="{{ query.source }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit" data-busy="{{ locale.text("スキャン中…") }}">{{ locale.text("再スキャン") }}</button></form></div></div>
 {% if !message.is_empty() %}<div class="notice{% if failed %} warning{% endif %}" role="{% if failed %}alert{% else %}status{% endif %}">{{ message }}{% if let Some(detail_text) = message_detail %}{% include "error_detail.html" %}{% endif %}{% if let Some(operation) = undo %}<form method="post" action="/bulk/undo?{{ current_query }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="operation" value="{{ operation }}"><button type="submit" class="small">{{ locale.text("元に戻す") }}</button></form>{% endif %}</div>{% endif %}
+{% if !sources.is_empty() && !add_path.is_empty() %}<section class="panel" aria-label="{{ locale.text("フォルダーを追加") }}">{% include "add_folder.html" %}</section>{% endif %}
 {% if error_count > 0 && query.status != "error" && folder.is_none() %}<div class="notice warning"><a href="/?status=error">{{ locale.text("読み取りエラーを確認・修正") }} ({{ error_count }})</a></div>{% endif %}
 {% if query.status == "error" && !unavailable_folders.is_empty() %}<p class="notice warning">{{ locale.text("フォルダー自体を読み取れない場合は、そのフォルダーの画面で場所を変更するか、管理から外してください:") }} {% for f in unavailable_folders %}<a href="{{ f.url }}">{{ f.name }}</a>{% if !loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
 {% if query.status == "error" %}<p class="notice warning">{{ locale.text("スキル名またはパスを開くと、エラーの詳細と本文を確認できます。構文の誤りは本文を修正して保存してください。読み取りに失敗した場合は、ファイルの場所・権限・文字コードを確認して再スキャンしてください。") }}</p>{% endif %}
@@ -86,7 +72,7 @@
 </section>
 {% endif %}{% endif %}
 {% if sources.is_empty() %}
-<section class="empty"><h2>{{ locale.text("スキルフォルダーを追加してください") }}</h2><p>{{ locale.text("SKILL.md を含むフォルダーを登録すると、ここで検索・編集できます。") }}</p><button class="primary" type="button" form="add-folder-form" data-folder-browse data-submit hidden>{% include "icon_plus.html" %}{{ locale.text("フォルダーを追加") }}</button><noscript><p class="note">{{ locale.text("「パスを入力して追加」からフォルダーの場所を入力してください。") }}</p></noscript></section>
+<section class="empty"><h2>{{ locale.text("スキルフォルダーを追加してください") }}</h2><p>{{ locale.text("SKILL.md を含むフォルダーを登録すると、ここで検索・編集できます。") }}</p>{% include "add_folder.html" %}<noscript><p class="note">{{ locale.text("「パスを入力して追加」からフォルダーの場所を入力してください。") }}</p></noscript></section>
 {% else %}
 <div class="library-tools" data-library-tools>
 <details class="disclosure filter-fold" data-filter-fold open><summary>{{ locale.text("絞り込み") }}</summary><form method="get" action="/" id="search-form" class="search-panel"><input type="hidden" name="repository_source" value="{{ selection.repository_source }}"><input type="hidden" name="repository" value="{{ selection.repository }}"><input type="hidden" name="source" value="{{ query.source }}"><div class="search-row"><label class="sr-only" for="q">{{ locale.text("スキルを検索") }}</label><input id="q" name="q" type="search" value="{{ query.q }}" placeholder="{{ locale.text("名前・説明・本文から検索") }}" data-filter-input><button type="submit">{{ locale.text("検索") }}</button></div><p class="note filter-hint"><kbd>/</kbd> {{ locale.text("検索欄へ移動") }}</p><div class="filter-result"><p class="note filter-status" data-filter-status role="status" aria-live="polite" hidden></p><button type="submit" class="small" data-server-search hidden>{{ locale.text("本文と他のページも検索") }}</button></div><div class="filters"><label>{{ locale.text("タグ") }}<input name="tag" value="{{ query.tag }}" placeholder="{{ locale.text("タグ名") }}" list="tag-options"></label><label>{{ locale.text("カテゴリ") }}<input name="category" value="{{ query.category }}" placeholder="{{ locale.text("カテゴリ名") }}" list="category-options"></label><label>{{ locale.text("状態") }}<select name="status"><option value="present" {% if query.status == "present" %}selected{% endif %}>{{ locale.text("現在のファイル") }}</option><option value="all" {% if query.status == "all" %}selected{% endif %}>{{ locale.text("すべて") }}</option><option value="published" {% if query.status == "published" %}selected{% endif %}>{{ locale.text("公開") }}</option><option value="unpublished" {% if query.status == "unpublished" %}selected{% endif %}>{{ locale.text("非公開") }}</option><option value="error" {% if query.status == "error" %}selected{% endif %}>{{ locale.text("エラー") }}</option><option value="duplicate" {% if query.status == "duplicate" %}selected{% endif %}>{{ locale.text("重複") }}</option><option value="missing" {% if query.status == "missing" %}selected{% endif %}>{{ locale.text("見つからない") }}</option></select></label><label>{{ locale.text("呼び出し方式") }}<select name="policy"><option value="">{{ locale.text("すべての方式") }}</option><option value="search" {% if query.policy == "search" %}selected{% endif %}>{{ locale.text("検索のみ（省コンテキスト）") }} {{ results.policy_counts.search }}</option><option value="command" {% if query.policy == "command" %}selected{% endif %}>{{ locale.text("コマンド候補のみ") }} {{ results.policy_counts.command }}</option><option value="automatic_only" {% if query.policy == "automatic_only" %}selected{% endif %}>{{ locale.text("自動選択のみ") }} {{ results.policy_counts.automatic_only }}</option><option value="automatic" {% if query.policy == "automatic" %}selected{% endif %}>{{ locale.text("自動選択＋コマンド候補") }} {{ results.policy_counts.automatic }}</option></select></label><a href="{{ reset }}" class="button">{{ locale.text("条件を解除") }}</a></div></form></details>
@@ -132,5 +118,6 @@
 <div class="pagination"><span class="muted">{{ locale.text("最終スキャン:") }} {% if results.indexed_at.is_empty() %}{{ locale.text("未実行") }}{% else %}{% if let Some(iso) = self.utc_datetime(results.indexed_at) %}<time datetime="{{ iso }}" data-local-time>{{ results.indexed_at }} UTC</time>{% else %}{{ results.indexed_at }}{% endif %}{% endif %}</span>{% if !results.skills.is_empty() %}{% include "pager.html" %}{% endif %}</div>
 {% if !results.skills.is_empty() %}{% include "mode_help.html" %}{% endif %}
 {% endif %}
+<p class="note mcp-address">{{ locale.text("MCP接続先") }} <code data-mcp-address>{{ locale.text("/mcp（この画面と同じ接続先）") }}</code></p>
 </div>
 {% endblock %}

@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block settings_current %}page{% endblock %}
 {% block title %}{{ locale.text("設定 · Skilvella") }}{% endblock %}
-{% block rail %}{% include "folder_sidebar.html" %}{% endblock %}
+{% block folders %}{% include "folder_menu.html" %}{% endblock %}
 {% block content %}
 <div class="heading"><h1>{{ locale.text("設定") }}</h1></div>
 <section class="panel stack"><h2>{{ locale.text("表示") }}</h2>
