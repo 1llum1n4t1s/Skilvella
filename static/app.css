@@ -3,6 +3,15 @@
 .policy-restoring main { visibility: hidden; }
 .policy-restoring .policy-recovery { display: block; margin: 24px; }
 
+/* 同梱の書体。元の行の高さでは字が約1px上に寄るため、上下の寸法を字の中央に合わせる。配信は長期キャッシュのため、書体を更新するときはファイル名の版も変える。 */
+@font-face { font-family: "IBM Plex Sans JP"; font-weight: 400; font-display: block; src: url("/assets/ibm-plex-sans-jp-3.0.0-400.woff2") format("woff2"); ascent-override: 107%; descent-override: 32%; }
+@font-face { font-family: "IBM Plex Sans JP"; font-weight: 500; font-display: block; src: url("/assets/ibm-plex-sans-jp-3.0.0-500.woff2") format("woff2"); ascent-override: 107%; descent-override: 32%; }
+@font-face { font-family: "IBM Plex Sans JP"; font-weight: 600; font-display: block; src: url("/assets/ibm-plex-sans-jp-3.0.0-600.woff2") format("woff2"); ascent-override: 107%; descent-override: 32%; }
+/* 中国語・韓国語用。漢字と仮名を日本の字形や別書体と混ぜないよう、欧文だけに使う。 */
+@font-face { font-family: "IBM Plex Sans JP Latin"; font-weight: 400; font-display: block; src: url("/assets/ibm-plex-sans-jp-3.0.0-400.woff2") format("woff2"); ascent-override: 107%; descent-override: 32%; unicode-range: U+0000-024F, U+02B0-02FF, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2190-21FF; }
+@font-face { font-family: "IBM Plex Sans JP Latin"; font-weight: 500; font-display: block; src: url("/assets/ibm-plex-sans-jp-3.0.0-500.woff2") format("woff2"); ascent-override: 107%; descent-override: 32%; unicode-range: U+0000-024F, U+02B0-02FF, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2190-21FF; }
+@font-face { font-family: "IBM Plex Sans JP Latin"; font-weight: 600; font-display: block; src: url("/assets/ibm-plex-sans-jp-3.0.0-600.woff2") format("woff2"); ascent-override: 107%; descent-override: 32%; unicode-range: U+0000-024F, U+02B0-02FF, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2190-21FF; }
+
 /*
  * 宝石の鑑定台。濃紺の帯と冷たい白の作業面、操作は藍、公開は青緑。菱形の石の印は公開状態だけに使う。
  * ライト・ダークの値は light-dark() で1箇所に持ち、color-scheme で切り替える。濃紺の帯は常にダーク。
@@ -49,7 +58,8 @@
   --radius-xl: 12px;
   --ease: cubic-bezier(.22, 1, .36, 1);
   --fx: color 150ms var(--ease), background-color 150ms var(--ease), border-color 150ms var(--ease), opacity 150ms var(--ease), transform 150ms var(--ease);
-  --sans: system-ui, -apple-system, "Segoe UI", "Yu Gothic UI", Meiryo, sans-serif;
+  --system-sans: system-ui, -apple-system, "Segoe UI", "Yu Gothic UI", Meiryo, sans-serif;
+  --sans: "IBM Plex Sans JP", var(--system-sans);
   --mono: ui-monospace, "Cascadia Code", Consolas, monospace;
   --text-xs: 12px;
   --text-sm: 13px;
@@ -69,6 +79,7 @@
   scrollbar-color: var(--line-strong) transparent;
   scroll-padding-top: var(--bar-offset);
 }
+:root:is(:lang(zh), :lang(ko)) { --sans: "IBM Plex Sans JP Latin", var(--system-sans); }
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }
 
@@ -521,6 +532,8 @@ a.tag:hover { border-color: var(--line-strong); color: var(--ink); }
 .filter-hint kbd { display: inline-block; min-width: 20px; padding: 0 6px; text-align: center; font: inherit; font-size: var(--text-sm); color: var(--ink-2); background: var(--raised); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); }
 @media (hover: none) { .filter-hint { display: none; } }
 #no-sync-target { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+#no-sync-target form { margin: 0; }
+#no-sync-target .small { padding-block: 3px; }
 .path-picker { display: flex; gap: 8px; }
 .path-picker input { flex: 1; min-width: 0; }
 .repository-bulk-panel { margin-bottom: 16px; }
@@ -561,7 +574,7 @@ details[open] > summary::before { transform: rotate(45deg) !important; }
 }
 html:has(.table-wrap) { scroll-padding-bottom: var(--bulk-bar-height, 0px); }
 /* 表に6列が入らない幅では、行を「スキル」と「操作」の2列に組み替え、呼び出し方式の値を省略しない。 */
-@media (min-width: 601px) and (max-width: 1048px) {
+@media (min-width: 601px) and (max-width: 1200px) {
   .table-wrap table, .table-wrap thead, .table-wrap tbody { display: block; min-width: 0; }
   .table-wrap thead { border-radius: var(--radius-lg) var(--radius-lg) 0 0; box-shadow: 0 1px 0 var(--line-strong); }
   .table-wrap thead tr { display: flex; }
@@ -580,28 +593,19 @@ html:has(.table-wrap) { scroll-padding-bottom: var(--bulk-bar-height, 0px); }
   .table-wrap .category-link, .table-wrap a.tag { min-height: 20px; }
   .table-wrap a.tag { padding-block: 0; }
   .tags-cell .tags { min-width: 0; flex-wrap: nowrap; overflow: hidden; }
-  .table-wrap .codex-mode-options select { max-width: 208px; }
   .table-wrap .publish-options { flex-wrap: wrap; }
   .table-wrap .publish-options label { flex: 1 1 auto; padding-inline: 8px; }
   .table-wrap td:has(> .tags:empty) { display: none; }
   .table-wrap :is(.codex-policy-status, .publish-status) { max-width: 232px; }
 }
 /* 組み替えても2列が狭い幅では、呼び出し方式を下の段へ移してスキル名の幅を残す。 */
-@media (min-width: 601px) and (max-width: 700px) {
+@media (min-width: 601px) and (max-width: 900px) {
   .table-wrap tbody tr { grid-template-columns: auto auto minmax(0, 1fr) max-content; grid-template-rows: auto auto auto; }
   .table-wrap td.check { grid-area: 1 / 1 / span 3 / auto; }
   .table-wrap td.skill-cell { grid-area: 1 / 2 / auto / span 2; }
   .table-wrap td:nth-child(4) { grid-area: 3 / 2 / auto / -1; padding: 4px 0 0 24px; }
   .table-wrap td:nth-child(6) { grid-area: 1 / 4 / span 2 / auto; }
   .table-wrap tbody tr.undeliverable td:nth-child(6) { grid-area: 3 / 2 / auto / -1; max-width: none; padding: 8px 0 0 24px; }
-}
-/* 表のまま収める幅では、ほかの列を詰めて呼び出し方式の列を確保する。 */
-@media (min-width: 1049px) and (max-width: 1168px) {
-  .table-wrap th, .table-wrap td { padding-inline: 8px; }
-  .table-wrap th { white-space: normal; word-break: keep-all; }
-  .table-wrap .skill-cell { min-width: 160px; padding-left: 28px; }
-  .table-wrap .codex-mode-options select { max-width: 200px; }
-  .table-wrap .publish-options label { padding-inline: 8px; }
 }
 /* 狭い幅では帯を2段にし、固定せず本文と一緒にスクロールする。 */
 @media (max-width: 960px) {
@@ -694,7 +698,7 @@ html:has(.table-wrap) { scroll-padding-bottom: var(--bulk-bar-height, 0px); }
   .table-wrap tr:not(.undeliverable):has(a.tag) td:nth-child(6) { grid-column: 3; grid-row: 6; justify-self: end; }
   .select-all-text { display: inline; }
   /* 長い言語でも320pxに収める。 */
-  .table-wrap thead th.check, .notice .button { white-space: normal; }
+  .table-wrap thead th.check, .notice .button, .bulk button[type=submit] { white-space: normal; }
   .table-wrap .publish-options label { white-space: normal; padding-inline: 8px; text-align: center; }
   .table-wrap td:has(> .tags:empty) { display: none; }
   .table-wrap td.check .check-target { align-items: flex-start; }
@@ -702,7 +706,8 @@ html:has(.table-wrap) { scroll-padding-bottom: var(--bulk-bar-height, 0px); }
   .table-wrap .codex-mode-options { grid-template-columns: minmax(0, 1fr); min-width: 0; }
   .table-wrap .codex-mode-options select { width: 100%; max-width: 100%; min-width: 0; }
   .table-wrap .publish-options { flex-wrap: nowrap; }
-  .notice.warning > .button { margin-left: -28px; width: calc(100% + 28px); }
+  .notice.warning > .button, #no-sync-target > form { margin-left: -28px; width: calc(100% + 28px); }
+  #no-sync-target > form button { width: 100%; }
   .preview-section { padding: 12px; }
   .markdown { padding: 24px 16px; }
   .pagination { align-items: start; flex-direction: column; }
@@ -720,14 +725,18 @@ html:has(.table-wrap) { scroll-padding-bottom: var(--bulk-bar-height, 0px); }
   .client-status tr:last-child { border-bottom: 0; }
   .path-picker { flex-wrap: wrap; }
 }
-/* 最も狭い幅だけ、移動の項目とカードの余白を詰め、呼び出し方式の長い値を省略させない。 */
+/* スマートフォンの幅では、移動の項目を1段に収める。 */
+@media (max-width: 420px) {
+  .main-nav { gap: 4px; }
+  .main-nav > a, .main-nav > a.button, .folder-menu > summary { padding-inline: 8px; font-size: var(--text-sm); }
+  .table-wrap .codex-mode-options select { font-size: var(--text-xs); }
+}
+/* 最も狭い幅だけ、カードの余白を詰め、呼び出し方式の長い値を省略させない。 */
 @media (max-width: 360px) {
   :root { --page: 8px; }
   .library-heading:has(> .actions) { flex-wrap: wrap; }
   .table-wrap tbody tr { padding-inline: 8px; }
-  .table-wrap .codex-mode-options select { padding-inline: 2px; font-size: var(--text-xs); }
-  .main-nav { gap: 4px; }
-  .main-nav > a, .folder-menu > summary { padding-inline: 8px; font-size: var(--text-sm); }
+  .table-wrap .codex-mode-options select { padding-inline: 2px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }

@@ -83,6 +83,12 @@ async fn local_boundary(
         header::REFERRER_POLICY,
         HeaderValue::from_static("same-origin"),
     );
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    // 利用者の情報を含まない同梱書体だけは、画面を移るたびに読み直さないようキャッシュを許す。
+    if headers
+        .get(header::CACHE_CONTROL)
+        .is_none_or(|value| value != web::FONT_CACHE)
+    {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     response
 }

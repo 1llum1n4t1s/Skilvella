@@ -838,10 +838,37 @@ async fn directory_settings_forms_and_icons_work_over_http() {
         .await
         .unwrap();
     assert_eq!(png.headers()["content-type"], "image/png");
-    // 資産の応答も、境界の層が付ける no-store のまま変わらない。
+    // 書体以外の資産の応答は、境界の層が付ける no-store のまま変わらない。
     assert_eq!(png.headers()["cache-control"], "no-store");
     let bytes = png.bytes().await.unwrap();
     assert_eq!(&bytes[16..24], &[0, 0, 0, 32, 0, 0, 0, 32]);
+    // スタイルシートが参照する書体はすべて同梱され、書体だけがキャッシュできる。
+    let css = client
+        .get(format!("{url}/assets/app.css"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let fonts: std::collections::BTreeSet<_> = css
+        .split("url(\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .filter(|path| path.ends_with(".woff2"))
+        .collect();
+    assert_eq!(fonts.len(), 3);
+    for path in fonts {
+        assert!(page.contains(&format!("href=\"{path}\"")), "{path}");
+        let font = client.get(format!("{url}{path}")).send().await.unwrap();
+        assert_eq!(font.status(), 200, "{path}");
+        assert_eq!(font.headers()["content-type"], "font/woff2");
+        assert_eq!(
+            font.headers()["cache-control"],
+            "public, max-age=31536000, immutable"
+        );
+        assert_eq!(&font.bytes().await.unwrap()[..4], b"wOF2");
+    }
     assert_eq!(
         common::post_form(
             &client,

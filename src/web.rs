@@ -2954,7 +2954,33 @@ async fn preview(
     ))
     .into_response()
 }
+/// 同梱書体のキャッシュ指定。ファイル名に版を含むため、中身が変わらない前提で長く保持させる。
+pub(crate) const FONT_CACHE: &str = "public, max-age=31536000, immutable";
+fn font(name: &str) -> Option<&'static [u8]> {
+    Some(match name {
+        "ibm-plex-sans-jp-3.0.0-400.woff2" => {
+            include_bytes!("../static/fonts/ibm-plex-sans-jp-3.0.0-400.woff2")
+        }
+        "ibm-plex-sans-jp-3.0.0-500.woff2" => {
+            include_bytes!("../static/fonts/ibm-plex-sans-jp-3.0.0-500.woff2")
+        }
+        "ibm-plex-sans-jp-3.0.0-600.woff2" => {
+            include_bytes!("../static/fonts/ibm-plex-sans-jp-3.0.0-600.woff2")
+        }
+        _ => return None,
+    })
+}
 async fn asset(Path(name): Path<String>) -> Response {
+    if let Some(body) = font(&name) {
+        return (
+            [
+                (header::CONTENT_TYPE, "font/woff2"),
+                (header::CACHE_CONTROL, FONT_CACHE),
+            ],
+            body,
+        )
+            .into_response();
+    }
     let (mime, body): (&str, &[u8]) = match name.as_str() {
         "app.css" => (
             "text/css; charset=utf-8",
@@ -2971,6 +2997,10 @@ async fn asset(Path(name): Path<String>) -> Response {
         "theme.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../static/theme.js"),
+        ),
+        "ibm-plex-sans-jp-OFL.txt" => (
+            "text/plain; charset=utf-8",
+            include_bytes!("../static/fonts/OFL.txt"),
         ),
         "icon-32.png" => ("image/png", include_bytes!("../static/icons/icon-32.png")),
         "icon-180.png" => ("image/png", include_bytes!("../static/icons/icon-180.png")),

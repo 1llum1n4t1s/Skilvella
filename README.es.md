@@ -104,7 +104,7 @@ Primero registra y verifica Skilvella con un cliente que use la [Conexión MCP](
 | GitHub Copilot | `~/.copilot/skilvella/skills/<name>` | Un enlace a `~/.copilot/skills/<name>` | `disable-model-invocation`, `user-invocable` |
 | Devin | `<config de Devin>/skilvella/skills/<name>` | Un enlace a `<config de Devin>/skills/<name>` | `triggers: [user]` |
 
-`user-invocable: false` se escribe solo para "Solo selección automática" (la habilidad sale del menú `/`, pero se puede seguir seleccionando automáticamente). Codex, Cursor y Devin no pueden ocultar el comando, por lo que reciben la misma entrada que "Selección automática + sugerencias de comandos" (Codex: `allow_implicit_invocation: true` en `agents/openai.yaml`).
+`user-invocable: false` se escribe solo para "Solo selección automática" (la habilidad sale del menú `/`, pero se puede seguir seleccionando automáticamente). Codex, Cursor y Devin no pueden ocultar el comando, por lo que reciben la misma entrada que "Selección auto + sugerencias de comandos" (Codex: `allow_implicit_invocation: true` en `agents/openai.yaml`).
 
 `<config de Devin>` es `%APPDATA%\devin` en Windows y `~/.config/devin` en macOS y Linux (no se usa `XDG_CONFIG_HOME`). GitHub Copilot siempre usa `~/.copilot` y no sigue `COPILOT_HOME`.
 
@@ -129,7 +129,7 @@ Si pulsas el botón Atrás del navegador o recargas mientras hay un guardado en 
 | Solo búsqueda (predeterminado) | No se pasan | No se muestran |
 | Solo sugerencias de comandos | No se pasan | Se muestran |
 | Solo selección automática | Se pasan | Ocultas donde el cliente lo permite |
-| Selección automática + sugerencias de comandos | Se pasan | Se muestran |
+| Selección auto + sugerencias de comandos | Se pasan | Se muestran |
 
 Para las habilidades que muestran sugerencias de comandos, el comando de invocación de cada destino de sincronización (`$name` para Codex, `/name` para los demás clientes) se muestra bajo el nombre de la habilidad en la lista y en "Modo de invocación" en la página de detalle. Con "Solo selección automática", solo se muestran los comandos de los clientes que no pueden ocultarlos (por ejemplo, aparece el `$name` de Codex, pero no el `/name` de Claude Code). Si el nombre contiene algo distinto de letras minúsculas, dígitos y `-`, pasa a ser `skill-<first 8 characters of the id>`, y si existe una habilidad publicada con el mismo nombre, pasa a ser `<name>-<first 8 characters of the id>`, así que usa el comando que se muestre. Cuando no hay comando, la página de detalle muestra el motivo (solo búsqueda, solo selección automática y por tanto sin comando, ningún destino de sincronización seleccionado, no publicada o error de lectura). El comando de una habilidad que cambias de no publicada a publicada en la lista aparece tras recargar.
 
@@ -139,7 +139,7 @@ En la lista, marca habilidades, elige "Modo de invocación" en las operaciones e
 
 Al abrir "Configuración en bloque por origen" en "Todas las habilidades" puedes seleccionar varios orígenes y cambiar a la vez el estado de publicación y el modo de invocación con "Aplicar a los orígenes seleccionados". El ámbito son las habilidades de todas las páginas registradas en el momento de la ejecución y no se traspasa a las habilidades añadidas después. El recuento previo se basa en el índice de escaneo y excluye las entradas ausentes y con errores. El resultado muestra el número de actualizadas y el número de excluidas. Al publicar, los archivos se comprueban de nuevo, y si no se pueden volver a validar porque faltan, no se pueden leer, no son válidos o algo similar, se cancela el guardado de la configuración de todas las entradas. La configuración se guarda en una sola transacción, y las habilidades originales no se modifican.
 
-"Solo selección automática" oculta el comando con `user-invocable: false` en las entradas de Claude Code, Grok y GitHub Copilot (la habilidad sale del menú `/`, pero el modelo puede seguir seleccionándola). Codex, Cursor y Devin no tienen forma de ocultar el comando, así que sus entradas son iguales que las de "Selección automática + sugerencias de comandos" (para Codex, `allow_implicit_invocation: true` en `agents/openai.yaml`). El valor guardado sigue siendo el existente `{"automatic":true,"command":false}`; no hay un nuevo formato de almacenamiento ni migración.
+"Solo selección automática" oculta el comando con `user-invocable: false` en las entradas de Claude Code, Grok y GitHub Copilot (la habilidad sale del menú `/`, pero el modelo puede seguir seleccionándola). Codex, Cursor y Devin no tienen forma de ocultar el comando, así que sus entradas son iguales que las de "Selección auto + sugerencias de comandos" (para Codex, `allow_implicit_invocation: true` en `agents/openai.yaml`). El valor guardado sigue siendo el existente `{"automatic":true,"command":false}`; no hay un nuevo formato de almacenamiento ni migración.
 
 No se mantiene en todo momento una copia completa del contenido original; el contenido se obtiene de MCP cuando hace falta. Las habilidades que no se muestran en las sugerencias se pueden buscar con `$skilvella-search`, que es solo para invocación explícita. También puedes usar directamente `search_skills` de MCP.
 
