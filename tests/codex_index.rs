@@ -2404,3 +2404,36 @@ fn a_locked_ownership_record_does_not_accumulate_temporary_files() {
         .count();
     assert_eq!(temporaries, 0);
 }
+
+#[test]
+fn leftover_record_temporary_files_do_not_stop_the_next_sync() {
+    for leftover in ["", "{\"owner\""] {
+        let (base, library, id) = setup();
+        publish(&library, &id, true);
+        library.set_codex_policy(&id, false, true).unwrap();
+        let state = base.join("data/codex-index");
+        fs::create_dir_all(&state).unwrap();
+        for name in ["staged.next", "pending.next", "last-completed.next"] {
+            fs::write(state.join(name), leftover).unwrap();
+        }
+        library.set_codex_enabled(true).unwrap();
+        assert_eq!(library.codex_settings().unwrap().last_error, "");
+        assert!(entry(&base, &id).join("SKILL.md").is_file());
+        assert!(
+            fs::read_dir(&state)
+                .unwrap()
+                .all(|file| file.unwrap().path().extension().unwrap() != "next")
+        );
+    }
+
+    // リンクは残骸として扱わず、参照先に触れない。
+    let (base, library, _) = setup();
+    let external = base.join("external");
+    fs::create_dir_all(&external).unwrap();
+    let state = base.join("data/codex-index");
+    fs::create_dir_all(&state).unwrap();
+    link::link_directory(&external, &state.join("pending.next"));
+    library.set_codex_enabled(true).unwrap();
+    assert!(!library.codex_settings().unwrap().last_error.is_empty());
+    assert!(fs::symlink_metadata(state.join("pending.next")).is_ok());
+}

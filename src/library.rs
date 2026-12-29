@@ -189,8 +189,15 @@ mod codex_index {
         let dir: Option<PathBuf> = setting_json(c, super::DEVIN_CONFIG_DIR)?;
         Ok(dir.filter(|dir| dir.is_absolute()))
     }
-    /// 記録済みの `~/.agents/skills` から利用者ホームを求める（未記録なら `None`）。
+    /// 起動時に記録した利用者ホーム（未記録なら `None`）。
+    ///
+    /// `~/.agents/skills` がリンクだと参照先の2階層上はホームではないため、記録したホームを優先し、
+    /// 記録がない（旧版が開いたままの）場合だけ探索先から求める。
     fn recorded_home(c: &Connection) -> Result<Option<PathBuf>> {
+        let home: Option<PathBuf> = setting_json(c, super::USER_HOME)?;
+        if let Some(home) = home.filter(|home| home.is_absolute()) {
+            return Ok(Some(home));
+        }
         let roots: Vec<PathBuf> = setting_json(c, "native_skill_roots")?.unwrap_or_default();
         match roots.first() {
             None => Ok(None),
@@ -208,20 +215,49 @@ mod codex_index {
             }
         }
     }
-    /// 生成物の所有フォルダー。ホームは起動時に記録した `~/.agents/skills` から求め、
-    /// Codexと同じ利用者ホームを全クライアントで共有する（Devinは記録済みの設定フォルダー）。
+    /// クライアントの設定フォルダー。それ自体がリンクなら参照先にする（生成先にリンクを含めないため）。
+    fn config_dir(home: &Path, name: &str) -> PathBuf {
+        let dir = home.join(name);
+        if fs::symlink_metadata(&dir).is_ok_and(|meta| super::is_link(&meta)) {
+            return super::migration::normalize_path(&dir).unwrap_or(dir);
+        }
+        dir
+    }
+    /// 生成物の所有フォルダー。起動時に記録した利用者ホームを全クライアントで共有する
+    /// （Codexは記録済みの探索先、Devinは記録済みの設定フォルダー）。
     fn target(c: &Connection, client: SkillClient) -> Result<Option<PathBuf>> {
         let Some(home) = recorded_home(c)? else {
             return Ok(None);
         };
         Ok(match client {
-            SkillClient::Codex => Some(home.join(".agents").join("skills").join("skilvella")),
+            // Codexだけは探索先の参照先へ出す（生成先にリンクを含めないため）。
+            // 参照先の末尾が `.agents/skills` でなければ生成先なしとする。
+            SkillClient::Codex => {
+                let roots: Vec<PathBuf> =
+                    setting_json(c, "native_skill_roots")?.unwrap_or_default();
+                roots
+                    .first()
+                    .filter(|root| root.ends_with(".agents/skills"))
+                    .map(|root| root.join("skilvella"))
+            }
             // Claude Code・GitHub Copilotは探索先の直下しか見ない（Copilot CLI）ため、生成物は
             // 探索外に置き、リンクだけを探索先へ出す。
-            SkillClient::Claude => Some(home.join(".claude").join("skilvella").join("skills")),
-            SkillClient::Grok => Some(home.join(".grok").join("skills").join("skilvella")),
-            SkillClient::Cursor => Some(home.join(".cursor").join("skills").join("skilvella")),
-            SkillClient::Copilot => Some(home.join(".copilot").join("skilvella").join("skills")),
+            SkillClient::Claude => Some(
+                config_dir(&home, ".claude")
+                    .join("skilvella")
+                    .join("skills"),
+            ),
+            SkillClient::Grok => Some(config_dir(&home, ".grok").join("skills").join("skilvella")),
+            SkillClient::Cursor => Some(
+                config_dir(&home, ".cursor")
+                    .join("skills")
+                    .join("skilvella"),
+            ),
+            SkillClient::Copilot => Some(
+                config_dir(&home, ".copilot")
+                    .join("skilvella")
+                    .join("skills"),
+            ),
             // 記録がない（`Library::open` だけで開いた）場合は未設定として扱い、
             // 無効なDevinに毎回同期エラーを付けない。
             SkillClient::Devin => devin_config(c)?.map(|dir| dir.join("skilvella").join("skills")),
@@ -516,7 +552,7 @@ mod codex_index {
                 rows.iter()
                     .find(|(row_id, _, _)| row_id == id)
                     .is_none_or(|(_, _, row)| {
-                        Self::codex_entry(row.clone(), true)
+                        Self::codex_entry(row.clone())
                             .ok()
                             .flatten()
                             .is_none_or(|entry| entry.subcommands.is_empty())
@@ -534,7 +570,7 @@ mod codex_index {
                 if row_id != id && !policy.command {
                     continue;
                 }
-                let Some(entry) = Self::codex_entry(row, true).ok().flatten() else {
+                let Some(entry) = Self::codex_entry(row).ok().flatten() else {
                     continue;
                 };
                 if entry.subcommands.is_empty() {
@@ -861,7 +897,7 @@ mod codex_index {
                 let cached = match cache.get(&key) {
                     Some(cached) => cached.clone(),
                     None => {
-                        let computed = Self::codex_entry(row, true)?;
+                        let computed = Self::codex_entry(row)?;
                         cache.insert(key, computed.clone());
                         computed
                     }
@@ -932,6 +968,12 @@ mod codex_index {
             cache: &mut EntryCache,
         ) -> Result<usize> {
             let root = target(c, client)?;
+            if enabled && client == SkillClient::Codex && root.is_none() {
+                ensure!(
+                    recorded_home(c)?.is_none(),
+                    "Codex skill folder link must resolve to a folder ending in .agents/skills"
+                );
+            }
             ensure!(
                 !enabled || root.is_some(),
                 "Native skill root is not configured"
@@ -940,8 +982,18 @@ mod codex_index {
             reject_links(&state)?;
             let manifest_path = state.join("manifest.json");
             reject_links(&manifest_path)?;
+            // 読み替えは止まった同期を助けるだけの前処理なので、確かめられないときは何もせず、
+            // 復旧・清掃・公開の検査に判断を任せる（読み替えの失敗で同期を止めない）。
+            let follow = || {
+                if let Some(root) = &root {
+                    let _ = self.follow_moved_config(&state, client, root);
+                }
+            };
+            follow();
             self.recover_codex(c, &state, client)?;
             self.cleanup_codex(c, &state, client)?;
+            // 復旧は中断前の所有記録を書き戻すため、もう一度確かめる。
+            follow();
             let mut old: Manifest = if manifest_path.exists() {
                 serde_json::from_str(&read_text(&manifest_path, RECORD_LIMIT)?)?
             } else {
@@ -956,6 +1008,13 @@ mod codex_index {
             );
             if enabled {
                 let root = root.as_deref().context("Missing skill entry root")?;
+                // 設定フォルダーがリンクで末尾が変わると、公開後に所有記録を扱えなくなる。
+                ensure!(
+                    valid_root(client, root),
+                    "{} config folder link must resolve to a folder ending in {}",
+                    client.label(),
+                    root_suffix(client).split('/').next().unwrap_or_default()
+                );
                 ensure_source_boundaries(c, root)?;
                 if let Some(links) = link_dir(root, client) {
                     // リンク置き場が管理フォルダーと重なると、入口を原本として再登録してしまう。
@@ -1098,7 +1157,7 @@ mod codex_index {
         /// 原本の `SKILL.md` を読み、索引のリビジョンと一致する場合だけ入口情報を返す。
         /// 不在・frontmatter不正・リビジョン不一致は `None`、それ以外の読取失敗はErr（従来どおり）。
         /// 行は `export_codex` の主クエリで公開条件を満たしたものだけが渡される。
-        fn codex_entry(row: EntryRow, claude: bool) -> Result<Option<Entry>> {
+        fn codex_entry(row: EntryRow) -> Result<Option<Entry>> {
             let EntryRow {
                 source,
                 relative_path,
@@ -1134,7 +1193,7 @@ mod codex_index {
                         .chars()
                         .any(|c| c.is_control() || matches!(c, '$' | '`' | '"'))
             });
-            let embedded = if claude && inherited.starts_with("context: \"fork\"\n") {
+            let embedded = if inherited.starts_with("context: \"fork\"\n") {
                 base_dir.and_then(|base_dir| {
                     embeddable_body(&content).map(|body| Embedded {
                         body: body.to_owned(),
@@ -1170,6 +1229,102 @@ mod codex_index {
                 .parent()
                 .context("Invalid database path")?
                 .join(state_name(client)))
+        }
+        /// 公開後に設定フォルダーを移してリンクに付け替えると、記録の場所はリンク経由で今回の
+        /// 生成先を指す。同じ実体と確かめた記録だけを、リンクを通らない場所へ読み替える。
+        /// 中身の照合・リンクの拒否は、読み替えた後の復旧・清掃・公開がこれまでどおり行う。
+        fn follow_moved_config(
+            &self,
+            state: &Path,
+            client: SkillClient,
+            root: &Path,
+        ) -> Result<()> {
+            fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+                reject_links(path)?;
+                if !path.try_exists()? {
+                    return Ok(None);
+                }
+                Ok(Some(serde_json::from_str(&read_text(path, RECORD_LIMIT)?)?))
+            }
+            // 正規化できない場所は同じ実体とみなさない。
+            fn same_place(a: &Path, b: &Path) -> bool {
+                use super::migration::normalize_path;
+                matches!((normalize_path(a), normalize_path(b)), (Ok(a), Ok(b)) if a == b)
+            }
+            fn config_of(root: &Path) -> Option<&Path> {
+                root.parent().and_then(Path::parent)
+            }
+            let manifest_path = state.join("manifest.json");
+            let pending_path = state.join("pending.json");
+            let staged_path = state.join("staged.json");
+            // 中断で壊れた所有記録は、中断の記録から復旧できる。
+            let mut manifest: Option<Manifest> = read(&manifest_path).unwrap_or(None);
+            if manifest
+                .as_ref()
+                .is_some_and(|manifest| manifest.root == root)
+                && !pending_path.try_exists()?
+                && !staged_path.try_exists()?
+            {
+                return Ok(());
+            }
+            let Some(config) = config_of(root) else {
+                return Ok(());
+            };
+            if !valid_root(client, root) || !config.try_exists()? {
+                return Ok(());
+            }
+            let ours = |manifest: &Manifest| {
+                manifest.owner == self.db
+                    && manifest.root != root
+                    && valid_root(client, &manifest.root)
+            };
+            let config_moved = |manifest: &Manifest| {
+                ours(manifest)
+                    && config_of(&manifest.root).is_some_and(|old| same_place(old, config))
+            };
+            // 生成先と、同じ設定フォルダーにある一時領域を一緒に読み替える。
+            let follow = |manifest: &mut Manifest, entry: &mut PathBuf, area: &str| {
+                if !config_moved(manifest) {
+                    return false;
+                }
+                if !entry.as_os_str().is_empty() {
+                    let known = config_of(&manifest.root)
+                        .is_some_and(|old| is_area_entry(&old.join(area), entry));
+                    let Some(name) = entry.file_name().filter(|_| known) else {
+                        return false;
+                    };
+                    *entry = config.join(area).join(name);
+                }
+                manifest.root = root.to_path_buf();
+                true
+            };
+            for path in [&pending_path, &state.join("last-completed.json")] {
+                if let Some(mut record) = read::<Pending>(path)? {
+                    let next = follow(&mut record.next, &mut record.stage, "skilvella-staging");
+                    let previous = follow(
+                        &mut record.previous,
+                        &mut record.retired,
+                        "skilvella-retired",
+                    );
+                    if next || previous {
+                        save_text(path, &record_text(&record)?)?;
+                    }
+                }
+            }
+            if let Some(mut record) = read::<Staged>(&staged_path)?
+                && follow(&mut record.manifest, &mut record.path, "skilvella-staging")
+            {
+                save_text(&staged_path, &record_text(&record)?)?;
+            }
+            // 所有記録は最後に直す。途中で止まっても、次の同期が残りを読み替える。
+            if let Some(manifest) = &mut manifest
+                && (config_moved(manifest)
+                    || (ours(manifest) && root.try_exists()? && same_place(&manifest.root, root)))
+            {
+                manifest.root = root.to_path_buf();
+                save_manifest(&manifest_path, manifest)?;
+            }
+            Ok(())
         }
         fn cleanup_codex(&self, c: &Connection, state: &Path, client: SkillClient) -> Result<()> {
             let staged = state.join("staged.json");
@@ -2304,7 +2459,7 @@ mod codex_index {
         if path.try_exists()? {
             replace_record(path, text)
         } else {
-            write_new(path, text)
+            publish_new(path, text)
         }
     }
     fn ensure_source_boundaries(c: &Connection, root: &Path) -> Result<()> {
@@ -2374,10 +2529,17 @@ mod codex_index {
         Ok(())
     }
     fn publish_new(path: &Path, text: &str) -> Result<()> {
-        // 未完了の書込みがある場合は増殖させず停止する。
+        // 呼び出しはすべて操作ロック内なので、残っている一時ファイルは中断した書込みの残骸で、
+        // 捨てて作り直す。リンクや通常ファイル以外は触らず、下の作成で失敗させる。
         let temporary = path.with_extension("next");
+        reject_links(&temporary)?;
+        if fs::symlink_metadata(&temporary).is_ok_and(|meta| meta.is_file()) {
+            fs::remove_file(&temporary)?;
+        }
         write_new(&temporary, text)?;
-        super::migration::rename_no_replace(&temporary, path)
+        super::migration::rename_no_replace(&temporary, path).inspect_err(|_| {
+            let _ = fs::remove_file(&temporary);
+        })
     }
     /// 記録にフォルダー `relative` 配下のファイルがあるか。
     fn has_descendant(files: &BTreeMap<String, String>, relative: &str) -> bool {
@@ -2430,10 +2592,15 @@ mod codex_index {
             return Ok(());
         }
         ensure!(path.is_dir(), "Skill entry export directory was replaced");
+        validate_entries(root, path, files)
+    }
+    /// `path` までの祖先は検査済みとし、以降は各項目自身がリンクでないことだけを確かめる
+    /// （定期同期でファイルごとに祖先全体を調べ直さない）。
+    fn validate_entries(root: &Path, path: &Path, files: &BTreeMap<String, String>) -> Result<()> {
         for entry in fs::read_dir(path)? {
             let entry = entry?;
             let path = entry.path();
-            reject_links(&path)?;
+            super::reject_link(&path)?;
             let relative = path
                 .strip_prefix(root)?
                 .to_string_lossy()
@@ -2443,7 +2610,7 @@ mod codex_index {
                     has_descendant(files, &relative),
                     "Unknown directory in skill entry export: {relative}"
                 );
-                validate_tree(root, &path, files)?;
+                validate_entries(root, &path, files)?;
             } else {
                 ensure!(
                     entry.file_type()?.is_file(),
@@ -2453,7 +2620,7 @@ mod codex_index {
                     format!("Unknown file in skill entry export: {}", path.display())
                 })?;
                 ensure!(
-                    revision(&read_text(&path, CONTENT_LIMIT)?) == *expected,
+                    revision(&super::read_checked_text(&path, CONTENT_LIMIT)?) == *expected,
                     "Skill entry export was edited by the user: {relative}"
                 );
             }
@@ -2473,9 +2640,15 @@ mod codex_index {
             .create_new(true)
             .open(path)
             .with_context(message)?;
-        file.write_all(text.as_bytes()).with_context(message)?;
-        file.sync_all().with_context(message)?;
-        Ok(())
+        let written = file
+            .write_all(text.as_bytes())
+            .and_then(|_| file.sync_all());
+        if written.is_err() {
+            // 自分が作った書きかけは残さない（残ると次の書込みが止まる）。
+            drop(file);
+            let _ = fs::remove_file(path);
+        }
+        written.with_context(message)
     }
 }
 /// フォルダーへのリンク（Windowsはジャンクション）を作る。テストで旧版の手動リンクを再現するために公開する。
@@ -2534,6 +2707,9 @@ mod migration {
                 }
             }
             put(&c, NATIVE_ROOTS, &serde_json::to_string(&roots)?)?;
+            // 利用者ホーム自体も保持する（探索先がリンクだと、探索先からは求められない）。
+            let home = normalize_path(home).unwrap_or_else(|_| home.to_owned());
+            put(&c, super::USER_HOME, &serde_json::to_string(&home)?)?;
             Ok(())
         }
 
@@ -3001,6 +3177,10 @@ fn lock_writer_file(path: &Path) -> Result<fs::File> {
     Ok(file)
 }
 
+/// 起動時に記録する利用者ホームの設定キー（値はJSONの絶対パス）。
+const USER_HOME: &str = "user_home";
+/// フォルダーが最後に管理を外れた順番の設定キー（`source_last_active:<alias>`、値は単調に増える整数）。
+const SOURCE_LAST_ACTIVE_PREFIX: &str = "source_last_active:";
 /// 起動時に記録するDevinの設定フォルダーの設定キー（値はJSONの絶対パス）。
 const DEVIN_CONFIG_DIR: &str = "devin_config_dir";
 
@@ -3247,9 +3427,42 @@ impl Library {
     }
     fn deactivate_directory_source(c: &Connection, alias: &str) -> Result<()> {
         if Self::directory_owns_source(c, alias)? {
-            c.execute("UPDATE sources SET active=0 WHERE alias=?1", [alias])?;
+            Self::deactivate_source(c, alias)?;
         }
         Ok(())
+    }
+    /// フォルダーを管理から外し、外した順番を記録する。
+    fn deactivate_source(c: &Connection, alias: &str) -> Result<()> {
+        let changed = c.execute(
+            "UPDATE sources SET active=0 WHERE alias=?1 AND active=1",
+            [alias],
+        )?;
+        if changed > 0 {
+            let last: i64 = c.query_row(
+                "SELECT coalesce(max(CAST(value AS INTEGER)),0) FROM settings WHERE substr(key,1,length(?1))=?1",
+                [SOURCE_LAST_ACTIVE_PREFIX],
+                |r| r.get(0),
+            )?;
+            put(
+                c,
+                &format!("{SOURCE_LAST_ACTIVE_PREFIX}{alias}"),
+                &(last + 1).to_string(),
+            )?;
+        }
+        Ok(())
+    }
+    /// 同じフォルダーを指す解除済みの行が複数あるとき、最も新しく管理していた行を選ぶ。
+    /// 順番の記録がある行を優先し、どれにもなければ先頭（識別子順）を選ぶ。
+    fn latest_source(c: &Connection, aliases: &[&str]) -> Result<Option<String>> {
+        let mut latest: Option<(&str, Option<i64>)> = None;
+        for alias in aliases {
+            let order = setting(c, &format!("{SOURCE_LAST_ACTIVE_PREFIX}{alias}"))?
+                .and_then(|value| value.parse::<i64>().ok());
+            if latest.is_none_or(|(_, best)| order > best) {
+                latest = Some((alias, order));
+            }
+        }
+        Ok(latest.map(|(alias, _)| alias.to_owned()))
     }
     pub fn directory_settings(&self) -> Result<DirectorySettings> {
         Self::directory_on(&self.connection()?)
@@ -3271,6 +3484,7 @@ impl Library {
         let tx = c.transaction()?;
         let mut settings = Self::directory_on(&tx)?;
         let persisted_auto = settings.mode == "auto";
+        let persisted = !settings.mode.is_empty();
         settings.detected_path = if inconclusive {
             String::new()
         } else {
@@ -3319,10 +3533,16 @@ impl Library {
         let mode = settings.mode.clone();
         let path = settings.custom_path.clone();
         let previous_settings = settings.clone();
+        // 保存済みの手動指定で起動を続けられる失敗。DBの失敗と、走査が自分の書込みを
+        // 検出し続けるデータフォルダーとの重なりは除く。
+        let recoverable = |error: &anyhow::Error| {
+            !error.is::<rusqlite::Error>()
+                && !matches!(error.downcast_ref(), Some(FolderError::OverlapsData))
+        };
         tx.execute_batch("SAVEPOINT directory_selection")?;
         match self.set_directory_on(&tx, settings, &mode, &path) {
             Ok(_) => tx.execute_batch("RELEASE directory_selection")?,
-            Err(error) if persisted_auto => {
+            Err(error) if persisted_auto || (persisted && recoverable(&error)) => {
                 // 起動時の再選択が手動ソースと重なる場合も、既存設定で管理画面を開く。
                 tx.execute_batch("ROLLBACK TO directory_selection; RELEASE directory_selection")?;
                 Self::save_directory(&tx, &previous_settings)?;
@@ -3330,7 +3550,7 @@ impl Library {
                 eprintln!(
                     "{}",
                     crate::locale::format(
-                        "フォルダーの自動選択を利用できないため、以前の設定を維持しました: {error}",
+                        "既定フォルダーを利用できないため、以前の設定を維持しました: {error}",
                         &[("error", &error.to_string())]
                     )
                 );
@@ -3453,10 +3673,9 @@ impl Library {
         fs::read_dir(&root).context("Cannot read source directory")?;
         let root_text = root.to_str().context("Source path must be valid UTF-8")?;
         let data = self.data_parent()?;
-        ensure!(
-            !root.starts_with(data) && !data.starts_with(&root),
-            "Source and library data directories must not overlap"
-        );
+        if root.starts_with(data) || data.starts_with(&root) {
+            return Err(FolderError::OverlapsData.into());
+        }
         let mut statement = c.prepare("SELECT alias,path,active FROM sources ORDER BY alias")?;
         let rows = statement
             .query_map([], |r| {
@@ -3468,20 +3687,13 @@ impl Library {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let owns_current = Self::directory_owns_source(c, &settings.source_alias)?;
-        let mut alias = None;
-        let mut matching_active = false;
+        let mut same = Vec::new();
         for (old_alias, old_path, active) in &rows {
             let old_root = Path::new(old_path)
                 .canonicalize()
                 .unwrap_or_else(|_| PathBuf::from(old_path));
             if old_root == root {
-                // 別名で再登録した手動ソースを優先し、同じルートを二重に有効化しない。
-                if !matching_active
-                    && (*active || alias.is_none() || *old_alias == settings.source_alias)
-                {
-                    alias = Some(old_alias.clone());
-                    matching_active = *active;
-                }
+                same.push((old_alias.as_str(), *active));
             } else if *active && (*old_alias != settings.source_alias || !owns_current) {
                 ensure!(
                     !root.starts_with(&old_root) && !old_root.starts_with(&root),
@@ -3489,6 +3701,16 @@ impl Library {
                 );
             }
         }
+        // 別名で再登録した手動ソースを優先し、同じルートを二重に有効化しない。
+        // 有効な行がなければ現在の既定フォルダーの行、それもなければ最も新しく管理していた行。
+        let preferred = same
+            .iter()
+            .find(|(_, active)| *active)
+            .or_else(|| same.iter().find(|(a, _)| *a == settings.source_alias));
+        let alias = match preferred {
+            Some((alias, _)) => Some((*alias).to_owned()),
+            None => Self::latest_source(c, &same.iter().map(|(a, _)| *a).collect::<Vec<_>>())?,
+        };
         let new_alias = alias.is_none();
         let alias = alias.unwrap_or_else(|| {
             let mut alias = "default".to_owned();
@@ -3575,15 +3797,19 @@ impl Library {
     }
     /// 読み取れないフォルダーの印を、値が変わるときだけ書く（変化のない同期・走査でDBを更新しない）。
     /// 走査が開けたかどうかを記録する。入口同期は開けなかったときに印を付けるだけで、消さない。
-    fn record_source_availability(c: &Connection, alias: &str, unavailable: bool) -> Result<()> {
+    /// 戻り値は、付いていた印を外したかどうか。
+    fn record_source_availability(c: &Connection, alias: &str, unavailable: bool) -> Result<bool> {
         let key = format!("{SOURCE_UNAVAILABLE_PREFIX}{alias}");
         let marked = setting(c, &key)?.is_some();
         match (unavailable, marked) {
             (true, false) => put(c, &key, "1")?,
-            (false, true) => delete_setting(c, &key)?,
+            (false, true) => {
+                delete_setting(c, &key)?;
+                return Ok(true);
+            }
             _ => {}
         }
-        Ok(())
+        Ok(false)
     }
     fn source_display_name_on(c: &Connection, alias: &str) -> Result<String> {
         Ok(setting(c, &format!("{SOURCE_DISPLAY_NAME_PREFIX}{alias}"))?
@@ -3686,7 +3912,7 @@ impl Library {
             .collect::<rusqlite::Result<Vec<_>>>()?
         };
         let root_key = path_key(&root);
-        let mut reuse = None;
+        let mut inactive_same = Vec::new();
         for (old_alias, old_path, active) in &rows {
             let old_root = canonical_stored(old_path);
             let conflict = source_conflict(&root, &root_key, &old_root);
@@ -3704,8 +3930,8 @@ impl Library {
                 }
                 // 解除済みの同じフォルダーは、明示指定がなければ識別子を引き継ぐ。
                 // 明示指定と同じ登録の再追加は、従来どおり再走査だけを行う。
-                if requested.is_none() && reuse.is_none() {
-                    reuse = Some(old_alias.clone());
+                if !*active {
+                    inactive_same.push(old_alias.as_str());
                 }
             } else if *active && conflict.is_some() {
                 return Err(FolderError::Overlaps {
@@ -3715,6 +3941,10 @@ impl Library {
                 .into());
             }
         }
+        let reuse = match requested {
+            None => Self::latest_source(&tx, &inactive_same)?,
+            Some(_) => None,
+        };
         let created = reuse.is_none() && requested.is_none();
         let alias = match (requested, reuse) {
             (Some(alias), _) => alias.to_owned(),
@@ -3819,7 +4049,7 @@ impl Library {
         self.ensure_no_pending_migration()?;
         let mut c = self.connection()?;
         let tx = c.transaction()?;
-        tx.execute("UPDATE sources SET active=0 WHERE alias=?1", [alias])?;
+        Self::deactivate_source(&tx, alias)?;
         delete_setting(&tx, &format!("{SOURCE_UNAVAILABLE_PREFIX}{alias}"))?;
         let mut settings = Self::directory_on(&tx)?;
         if settings.source_alias == alias {
@@ -3921,6 +4151,10 @@ impl Library {
                     break;
                 }
             }
+            // 走査を始められなかった場合（ルートがリンクなど）は全体を読めない範囲にする。
+            if result.is_err() && blocked.is_empty() {
+                blocked.push(root.clone());
+            }
             for region in &regions {
                 if migration::overlaps(&root, region) {
                     let path = if migration::path_is_within(region, &root) {
@@ -3955,21 +4189,20 @@ impl Library {
             }
             // 前回読めなかった範囲の行（名前を残したままエラーだけが付いた行）のエラーを外す。
             // 今回も読めない範囲にある行は、下で同じエラーを付け直す。
-            let stale: Vec<String> = tx
-                .prepare_cached(
-                    "SELECT id FROM skills WHERE source=?1 AND name<>'' AND error IS NOT NULL",
-                )?
-                .query_map([&source.alias], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
             tx.prepare_cached(
                 "UPDATE skills SET error=NULL WHERE source=?1 AND name<>'' AND error IS NOT NULL",
             )?
             .execute([&source.alias])?;
             let mut upserted: HashSet<String> = HashSet::new();
-            if result.is_err() || !blocked.is_empty() {
-                if blocked.is_empty() {
-                    blocked.push(root.clone());
-                }
+            // 一部だけ読めなかった場合に凍結する範囲（相対パス。空はフォルダー全体）。
+            let mut frozen = None;
+            if !blocked.is_empty() {
+                frozen = Some(
+                    blocked
+                        .iter()
+                        .filter_map(|path| relative_key(&root, path).ok())
+                        .collect::<Vec<_>>(),
+                );
                 report.errors += blocked.len();
                 Self::mark_unreadable(tx, &source.alias, &root, blocked, &regions)?;
             }
@@ -4011,22 +4244,59 @@ impl Library {
                     .execute(params![id, source.alias, relative, name, description, content, revision(&content), error])?;
                 upserted.insert(id);
             }
-            // 前回の部分走査で読めなかった行のうち、今回の読めない範囲の外で見つからなかったものは
-            // 消えている。凍結を続けず不在にする（別の読めない範囲が深い側を隠し続けない）。
-            for id in stale.iter().filter(|id| !upserted.contains(*id)) {
-                tx.prepare_cached(
-                    "UPDATE skills SET missing=1,ignored=NULL WHERE id=?1 AND error IS NULL",
-                )?
-                .execute([id])?;
+            // 部分走査でも、読めない範囲の外で見つからなかった行は消えているので不在にする
+            // （残すと、消えた浅い側が同名の深い側を隠し続ける）。範囲内は前回のまま凍結する。
+            if let Some(frozen) = frozen {
+                Self::mark_vanished(tx, &source.alias, &frozen, &upserted)?;
             }
             // 同名の兄弟は階層の浅い1件だけを採用する（既存の行も候補に含めるため部分走査でも安全）。
             Self::resolve_duplicates(tx, &source.alias)?;
             // 走査中に一度でも開けなければ印を残す。戻っていれば次の同期の先頭の走査が外す。
-            Self::record_source_availability(tx, &source.alias, unavailable)?;
+            if Self::record_source_availability(tx, &source.alias, unavailable)? {
+                // 戻ったフォルダーの監視を張り直させる。印が外れたときだけなので繰り返さない。
+                self.rescan.notify_one();
+            }
         }
         report.missing = tx.query_row("SELECT count(*) FROM skills k JOIN sources s ON s.alias=k.source WHERE s.active=1 AND k.missing=1 AND k.ignored IS NULL",[],|r|r.get::<_,i64>(0))? as usize;
         tx.execute("INSERT INTO settings(key,value) VALUES('indexed_at',CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[])?;
         Ok(report)
+    }
+    /// 読めない範囲 `frozen` の外にあって、今回見つからなかった行を不在にする。
+    fn mark_vanished(
+        tx: &Connection,
+        alias: &str,
+        frozen: &[String],
+        found: &HashSet<String>,
+    ) -> Result<()> {
+        // SQLの照合（`path_collation`）と同じく、ASCIIの英字だけ大文字小文字を同一視する。
+        let fold = |text: &str| {
+            if path_collation() == "NOCASE" {
+                text.to_ascii_lowercase()
+            } else {
+                text.to_owned()
+            }
+        };
+        let frozen: Vec<String> = frozen.iter().map(|key| fold(key)).collect();
+        let rows: Vec<(String, String)> = tx
+            .prepare_cached(
+                "SELECT id,relative_path FROM skills WHERE source=?1 AND (missing=0 OR ignored IS NOT NULL)",
+            )?
+            .query_map([alias], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (id, relative) in rows {
+            let relative = fold(&relative);
+            let inside = frozen.iter().any(|key| {
+                key.is_empty()
+                    || relative
+                        .strip_prefix(key.as_str())
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            });
+            if !inside && !found.contains(&id) {
+                tx.prepare_cached("UPDATE skills SET missing=1,ignored=NULL WHERE id=?1")?
+                    .execute([id])?;
+            }
+        }
+        Ok(())
     }
     /// 読めなかった範囲の行に、原因を示すエラーを付ける。
     fn mark_unreadable(
@@ -4705,14 +4975,17 @@ impl Library {
             }
         }
         let mut files = Vec::new();
+        let mut files_incomplete = false;
         if include_files && path.parent().is_some_and(Path::is_dir) {
-            let boundaries = Self::nested_skill_roots(c, id, path.parent().unwrap())?;
+            let dir = path.parent().context("Missing skill directory")?;
+            let boundaries = Self::nested_skill_roots(c, id, dir)?;
             auxiliary(
-                path.parent().context("Missing skill directory")?,
-                path.parent().unwrap(),
+                dir,
+                fs::read_dir(dir)?,
                 &mut files,
                 &boundaries,
-            )?;
+                &mut files_incomplete,
+            );
         }
         files.sort();
         let history = if include_history {
@@ -4743,6 +5016,7 @@ impl Library {
             },
             content,
             files,
+            files_incomplete,
             history,
         })
     }
@@ -4946,6 +5220,47 @@ impl Library {
         }
         Ok((tags.into_iter().collect(), categories.into_iter().collect()))
     }
+    /// 保存した綴りの項目が実在せず、実際の綴りのパスに同じソースの現存する行があるか。
+    /// 大文字小文字を区別しない環境では、走査が別の行にする改名（非ASCIIの文字）でも
+    /// 古い綴りのパスが開けるため、フォルダーの一覧で実際の綴りを確かめる。
+    fn renamed_in_case(c: &Connection, root: &Path, source: &str, relative: &str) -> Result<bool> {
+        let mut path = root.to_owned();
+        let mut actual = Vec::new();
+        let mut changed = false;
+        for part in relative.split('/') {
+            // 走査は本文のファイル名を実際の綴りによらず `SKILL.md` で登録する。
+            if part == "SKILL.md" {
+                path.push(part);
+                reject_links(&path)?;
+                actual.push(part.to_owned());
+                continue;
+            }
+            let names = fs::read_dir(&path)?
+                .map(|entry| entry.map(|entry| entry.file_name()))
+                .collect::<std::io::Result<Vec<_>>>()?;
+            let names: Vec<&str> = names.iter().filter_map(|name| name.to_str()).collect();
+            let name = if names.contains(&part) {
+                part.to_owned()
+            } else {
+                changed = true;
+                let folded = part.to_lowercase();
+                let mut matching = names.iter().filter(|name| name.to_lowercase() == folded);
+                match (matching.next(), matching.next()) {
+                    (Some(name), None) => (*name).to_owned(),
+                    _ => return Ok(false),
+                }
+            };
+            path.push(&name);
+            reject_links(&path)?;
+            actual.push(name);
+        }
+        Ok(changed
+            && c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM skills WHERE source=?1 AND relative_path=?2 AND (missing=0 OR ignored IS NOT NULL))",
+                params![source, actual.join("/")],
+                |r| r.get(0),
+            )?)
+    }
     pub fn forget_missing(
         &self,
         mut query: SearchQuery,
@@ -4983,6 +5298,18 @@ impl Library {
                     .context("ソースを確認できません。接続・権限を確認してください。")?;
                 match fs::symlink_metadata(&path) {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    // 大文字小文字だけの改名では、古い綴りが新しいファイルに当たる。
+                    Ok(_)
+                        if Self::renamed_in_case(
+                            &tx,
+                            &root,
+                            &skill.source,
+                            &skill.relative_path,
+                        )
+                        .unwrap_or(false) =>
+                    {
+                        Ok(())
+                    }
                     _ => bail!(
                         "パスが存在するか不在を確認できないため、削除を中止しました。再スキャンしてください。"
                     ),
@@ -6185,6 +6512,10 @@ fn parse(content: &str) -> Result<(String, String)> {
 }
 fn read_text(path: &Path, limit: u64) -> Result<String> {
     reject_links(path)?;
+    read_checked_text(path, limit)
+}
+/// `read_text` の、リンクの検査を呼び出し側で済ませている場合。
+fn read_checked_text(path: &Path, limit: u64) -> Result<String> {
     let file = fs::File::open(path).with_context(|| format!("Cannot read {}", path.display()))?;
     ensure!(file.metadata()?.is_file(), "Not a regular file");
     ensure!(file.metadata()?.len() <= limit, "File exceeds size limit");
@@ -6253,31 +6584,33 @@ fn reject_links(path: &Path) -> Result<()> {
         if matches!(component, Component::Prefix(_)) {
             continue;
         }
-        match fs::symlink_metadata(&current) {
-            Ok(meta) => {
-                ensure!(
-                    !meta.file_type().is_symlink(),
-                    "Symbolic links are forbidden"
-                );
-                #[cfg(windows)]
-                {
-                    use std::os::windows::fs::MetadataExt;
-                    ensure!(
-                        meta.file_attributes()
-                            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
-                            == 0,
-                        "Reparse points are forbidden"
-                    );
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(e)
-                    .with_context(|| format!("Cannot inspect path {}", current.display()));
-            }
-        }
+        reject_link(&current)?;
     }
     Ok(())
+}
+/// `path` 自身がリンクなら拒否する（祖先は見ない）。
+fn reject_link(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            ensure!(
+                !meta.file_type().is_symlink(),
+                "Symbolic links are forbidden"
+            );
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                ensure!(
+                    meta.file_attributes()
+                        & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+                        == 0,
+                    "Reparse points are forbidden"
+                );
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("Cannot inspect path {}", path.display())),
+    }
 }
 /// 相対パスの名前だけを検査する（実パスは見ない）。`safe_join` と走査が同じ検査を共有し、
 /// 後から読めない名前を公開のまま登録しないようにする。
@@ -6486,15 +6819,23 @@ fn path_within(path: &Path, boundary: &Path) -> bool {
         path.starts_with(boundary)
     }
 }
+/// 参照ファイルの一覧を集める。読めない項目・子フォルダーはその範囲だけ除き、`incomplete` を立てる。
 fn auxiliary(
     root: &Path,
-    dir: &Path,
+    entries: fs::ReadDir,
     files: &mut Vec<String>,
     boundaries: &HashSet<PathBuf>,
-) -> Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let meta = fs::symlink_metadata(entry.path())?;
+    incomplete: &mut bool,
+) {
+    for entry in entries {
+        let Ok(entry) = entry else {
+            *incomplete = true;
+            continue;
+        };
+        let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+            *incomplete = true;
+            continue;
+        };
         if is_link(&meta) || skipped(&entry.file_name().to_string_lossy()) {
             continue;
         }
@@ -6502,11 +6843,22 @@ fn auxiliary(
             if boundaries
                 .iter()
                 .any(|boundary| same_path(boundary, &entry.path()))
-                || fs::symlink_metadata(entry.path().join("SKILL.md")).is_ok()
             {
                 continue;
             }
-            auxiliary(root, &entry.path(), files, boundaries)?;
+            // 子スキルかどうかを確かめられないフォルダーは、丸ごと除く。
+            match fs::symlink_metadata(entry.path().join("SKILL.md")) {
+                Ok(_) => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    *incomplete = true;
+                    continue;
+                }
+            }
+            match fs::read_dir(entry.path()) {
+                Ok(children) => auxiliary(root, children, files, boundaries, incomplete),
+                Err(_) => *incomplete = true,
+            }
         } else if meta.is_file() {
             // 非UTF-8名などで相対キーにできないファイルは、その1件だけ飛ばして一覧を続ける。
             if let Ok(key) = relative_key(root, &entry.path()) {
@@ -6514,7 +6866,6 @@ fn auxiliary(
             }
         }
     }
-    Ok(())
 }
 /// データフォルダー内の所有記録を置き換える。失敗しても自分の一時ファイルは残さない
 /// （再試行のたびに増えるため）。元のファイルが無くなった場合だけは残す。

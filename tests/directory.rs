@@ -1147,3 +1147,325 @@ fn moving_the_directory_behind_a_left_over_link_updates_the_stored_path() {
     assert_eq!(reopened.scan().unwrap().errors, 0);
     assert!(reopened.detail(&id, false).unwrap().summary.error.is_none());
 }
+
+/// 手動指定の既定フォルダーへ別の登録フォルダーが移り、リンクが残っても起動できる。
+#[test]
+fn startup_custom_selection_conflict_keeps_previous_settings() {
+    let b = base();
+    let home = b.join("home");
+    let custom = b.join("custom");
+    let other = b.join("other");
+    skill(&custom.join("one"), "Custom");
+    skill(&other.join("two"), "Other");
+    let l = Library::open(&b.join("data")).unwrap();
+    l.initialize_directory(&home, None).unwrap();
+    l.set_directory("custom", custom.to_str().unwrap()).unwrap();
+    l.add_source("other", &other).unwrap();
+    let before = l.directory_settings().unwrap();
+    fs::rename(&other, custom.join("other")).unwrap();
+    link_directory(&custom.join("other"), &other);
+
+    let reopened = Library::open(&b.join("data")).unwrap();
+    reopened.initialize_directory(&home, None).unwrap();
+
+    let after = reopened.directory_settings().unwrap();
+    assert_eq!(after.mode, "custom");
+    assert_eq!(after.path, before.path);
+    assert_eq!(after.source_alias, before.source_alias);
+    assert!(
+        reopened
+            .set_directory("custom", custom.to_str().unwrap())
+            .is_err(),
+        "Explicit changes still reject overlapping sources"
+    );
+    drop((l, reopened));
+
+    // データフォルダーを手動指定の中へ移した場合は、起動を続けない。
+    fs::rename(b.join("data"), custom.join("data")).unwrap();
+    let moved = Library::open(&custom.join("data")).unwrap();
+    let error = moved.initialize_directory(&home, None).unwrap_err();
+    assert!(error.to_string().contains("must not overlap"), "{error:#}");
+}
+
+/// 同じ場所の解除済みの行が複数あるときは、最後まで管理していた行を引き継ぐ。
+#[test]
+fn reregistration_reuses_the_most_recently_managed_row_of_a_folder() {
+    for (current, other) in [("a-current", "z-other"), ("z-current", "a-other")] {
+        for through_directory in [false, true] {
+            let b = base();
+            let old = b.join("old");
+            let new = b.join("new");
+            skill(&old.join("one"), "moved");
+            skill(&new.join("one"), "moved");
+            let l = Library::open(&b.join("data")).unwrap();
+            l.add_source(current, &old).unwrap();
+            let id = all(&l)[0].id.clone();
+            l.set_published(&id, false).unwrap();
+            l.set_codex_policy(&id, false, true).unwrap();
+            l.add_source(other, &new).unwrap();
+            l.remove_source(other).unwrap();
+            l.relocate_source(current, &new).unwrap();
+            l.remove_source(current).unwrap();
+
+            if through_directory {
+                l.set_directory("custom", new.to_str().unwrap()).unwrap();
+            } else {
+                assert_eq!(l.add_folder(&new).unwrap().0, current);
+            }
+
+            assert_eq!(l.sources().unwrap()[0].alias, current);
+            let skills = all(&l);
+            let present: Vec<_> = skills.iter().filter(|s| !s.missing).collect();
+            assert_eq!(present[0].id, id);
+            assert!(!present[0].published);
+            assert!(l.codex_policy(&id).unwrap().command);
+        }
+    }
+}
+
+fn claude_finder(home: &Path) -> PathBuf {
+    home.join(".claude/skills/skilvella-search/SKILL.md")
+}
+
+/// `~/.agents/skills` の参照先の末尾が違っても起動でき、入口は本来のホームへ出る。
+#[test]
+fn linked_skill_folder_with_another_name_keeps_the_user_home() {
+    use skilvella::model::SkillClient;
+    let b = base();
+    let home = b.join("home");
+    skill(&b.join("shared/one"), "Shared");
+    fs::create_dir_all(home.join(".agents")).unwrap();
+    link_directory(&b.join("shared"), &home.join(".agents/skills"));
+    let l = Library::open_for_user(&b.join("data"), &home, None).unwrap();
+    l.initialize_directory(&home, None).unwrap();
+    l.set_clients_enabled(&[(SkillClient::Claude, true)])
+        .unwrap();
+    l.sources().unwrap();
+    all(&l);
+    assert!(l.sync_summary().unwrap().last_error.is_empty());
+    assert!(claude_finder(&home).is_file());
+    l.detected_clients().unwrap();
+
+    l.set_codex_enabled(true).unwrap();
+    let summary = l.sync_summary().unwrap().last_error;
+    assert!(
+        summary.starts_with("Codex: ") && summary.contains(".agents/skills"),
+        "{summary}"
+    );
+    assert!(!b.join("shared/skilvella").exists());
+    assert!(claude_finder(&home).is_file());
+}
+
+/// 参照先の親が違っても入口は本来のホームへ出て、旧方式で別の場所へ出した入口は外れる。
+#[test]
+fn linked_skill_folder_under_another_parent_moves_entries_back_to_the_user_home() {
+    use skilvella::model::SkillClient;
+    let b = base();
+    let home = b.join("home");
+    let elsewhere = b.join("elsewhere");
+    fs::create_dir_all(elsewhere.join(".agents/skills")).unwrap();
+    // 旧版は参照先の2階層上をホームとして出力していた。
+    let old = Library::open_for_user(&b.join("data"), &elsewhere, None).unwrap();
+    old.set_clients_enabled(&[(SkillClient::Claude, true), (SkillClient::Codex, true)])
+        .unwrap();
+    assert!(claude_finder(&elsewhere).is_file());
+    fs::create_dir_all(&home).unwrap();
+    link_directory(&elsewhere.join(".agents"), &home.join(".agents"));
+
+    let l = Library::open_for_user(&b.join("data"), &home, None).unwrap();
+    l.sync_codex_entries().unwrap();
+
+    assert!(claude_finder(&home).is_file());
+    assert!(fs::symlink_metadata(elsewhere.join(".claude/skills/skilvella-search")).is_err());
+    assert!(!elsewhere.join(".claude/skilvella/skills").exists());
+    assert!(
+        elsewhere
+            .join(".agents/skills/skilvella/skilvella-search/SKILL.md")
+            .is_file()
+    );
+}
+
+/// 設定フォルダーも同じ場所へリンクしている場合は、旧版の出力をそのまま引き継ぎ、非公開化で消える。
+#[test]
+fn linked_client_configs_keep_entries_and_remove_them_after_unpublishing() {
+    use skilvella::model::SkillClient;
+    let b = base();
+    let home = b.join("home");
+    let dotfiles = b.join("dotfiles");
+    fs::create_dir_all(dotfiles.join(".agents/skills")).unwrap();
+    let source = b.join("source");
+    skill(&source.join("one"), "linked");
+    let clients = [
+        SkillClient::Claude,
+        SkillClient::Grok,
+        SkillClient::Cursor,
+        SkillClient::Copilot,
+    ];
+    let old = Library::open_for_user(&b.join("data"), &dotfiles, None).unwrap();
+    old.add_source("source", &source).unwrap();
+    let id = all(&old)[0].id.clone();
+    old.set_published(&id, true).unwrap();
+    old.set_codex_policy(&id, true, true).unwrap();
+    old.set_clients_enabled(&clients.map(|client| (client, true)))
+        .unwrap();
+    fs::create_dir_all(&home).unwrap();
+    for name in [".agents", ".claude", ".grok", ".cursor", ".copilot"] {
+        link_directory(&dotfiles.join(name), &home.join(name));
+    }
+
+    let l = Library::open_for_user(&b.join("data"), &home, None).unwrap();
+    l.sync_codex_entries().unwrap();
+    let entries = [
+        ".claude/skills/linked",
+        ".grok/skills/skilvella/linked",
+        ".cursor/skills/skilvella/linked",
+        ".copilot/skills/linked",
+    ];
+    for entry in entries {
+        assert!(home.join(entry).join("SKILL.md").is_file(), "{entry}");
+    }
+    l.set_published(&id, false).unwrap();
+    l.sync_codex_entries().unwrap();
+    for entry in entries {
+        assert!(!home.join(entry).join("SKILL.md").exists(), "{entry}");
+    }
+}
+
+/// 公開後に設定フォルダーを移してリンクに付け替えても、入口の更新・非公開化・無効化が続けられる。
+#[test]
+fn moving_client_configs_behind_links_keeps_entries_under_control() {
+    move_client_configs_behind_links(false);
+}
+
+/// 公開の途中で中断した記録が残っていても、付け替えた先で復旧して続けられる。
+#[test]
+fn moving_client_configs_behind_links_recovers_an_interrupted_publish() {
+    move_client_configs_behind_links(true);
+}
+
+fn move_client_configs_behind_links(interrupted: bool) {
+    use skilvella::model::SkillClient;
+    let b = base();
+    let home = b.join("home");
+    let dotfiles = b.join("dotfiles");
+    let source = b.join("source");
+    skill(&source.join("one"), "linked");
+    skill(&source.join("two"), "other");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&dotfiles).unwrap();
+    let clients = [
+        SkillClient::Codex,
+        SkillClient::Claude,
+        SkillClient::Grok,
+        SkillClient::Cursor,
+        SkillClient::Copilot,
+        SkillClient::Devin,
+    ];
+    let devin = skilvella::library::default_devin_config_dir(&home);
+    let open = || Library::open_for_user(&b.join("data"), &home, None).unwrap();
+    let l = open();
+    l.add_source("source", &source).unwrap();
+    let ids: Vec<_> = all(&l).into_iter().map(|s| s.id).collect();
+    for id in &ids {
+        l.set_published(id, true).unwrap();
+        l.set_codex_policy(id, true, true).unwrap();
+    }
+    l.set_clients_enabled(&clients.map(|client| (client, true)))
+        .unwrap();
+    // 変更の直後に終了し、退避が残った状態から移す。
+    l.set_codex_policy(&ids[1], false, false).unwrap();
+    drop(l);
+    let mut left = 0;
+    for state in fs::read_dir(b.join("data")).unwrap() {
+        let state = state.unwrap().path();
+        let completed = state.join("last-completed.json");
+        if completed.is_file() {
+            let record: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&completed).unwrap()).unwrap();
+            assert!(Path::new(record["retired"].as_str().unwrap()).is_dir());
+            left += 1;
+            if interrupted {
+                fs::rename(&completed, state.join("pending.json")).unwrap();
+                // 旧版は所有記録を直接書いたため、書きかけで終わることがある。
+                fs::write(state.join("manifest.json"), "{").unwrap();
+            }
+        }
+    }
+    assert_eq!(left, clients.len());
+    for name in [".agents", ".claude", ".grok", ".cursor", ".copilot"] {
+        fs::rename(home.join(name), dotfiles.join(name)).unwrap();
+        link_directory(&dotfiles.join(name), &home.join(name));
+    }
+    fs::rename(&devin, dotfiles.join("devin")).unwrap();
+    link_directory(&dotfiles.join("devin"), &devin);
+
+    let l = open();
+    l.sync_codex_entries().unwrap();
+    let entries = [
+        ".agents/skills/skilvella/linked",
+        ".claude/skills/linked",
+        ".grok/skills/skilvella/linked",
+        ".cursor/skills/skilvella/linked",
+        ".copilot/skills/linked",
+    ];
+    for entry in entries {
+        assert!(home.join(entry).join("SKILL.md").is_file(), "{entry}");
+    }
+    assert!(devin.join("skills/linked/SKILL.md").is_file());
+    l.set_published(&ids[0], false).unwrap();
+    l.sync_codex_entries().unwrap();
+    for entry in entries {
+        assert!(!home.join(entry).join("SKILL.md").exists(), "{entry}");
+    }
+    assert!(!devin.join("skills/linked/SKILL.md").exists());
+    l.set_clients_enabled(&clients.map(|client| (client, false)))
+        .unwrap();
+    l.sync_codex_entries().unwrap();
+    assert!(!home.join(".claude/skilvella/skills").exists());
+    assert!(!home.join(".grok/skills/skilvella").exists());
+}
+
+/// 使っていないクライアントの設定フォルダーを確かめられなくても、同期のエラーにしない。
+#[test]
+fn unreadable_config_of_an_unused_client_does_not_fail_the_sync() {
+    let b = base();
+    let home = b.join("home");
+    let other = b.join("other");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    let grok = home.join(".grok");
+    link_directory(&other, &grok);
+    fs::remove_dir(&other).unwrap();
+    link_directory(&grok, &other);
+    assert!(grok.try_exists().is_err());
+    let l = Library::open_for_user(&b.join("data"), &home, None).unwrap();
+    l.set_clients_enabled(&[(skilvella::model::SkillClient::Claude, true)])
+        .unwrap();
+    l.sync_codex_entries().unwrap();
+}
+
+/// Devinの設定フォルダーの参照先の名前が違うときは、公開せずDevinだけのエラーにする。
+#[test]
+fn linked_devin_config_with_another_name_is_refused_before_publishing() {
+    use skilvella::model::SkillClient;
+    let b = base();
+    let home = b.join("home");
+    let devin = skilvella::library::default_devin_config_dir(&home);
+    let real = b.join("real-config");
+    fs::create_dir_all(devin.parent().unwrap()).unwrap();
+    fs::create_dir_all(&real).unwrap();
+    link_directory(&real, &devin);
+    let l = Library::open_for_user(&b.join("data"), &home, None).unwrap();
+    l.set_clients_enabled(&[(SkillClient::Claude, true), (SkillClient::Devin, true)])
+        .unwrap();
+    for _ in 0..2 {
+        assert!(l.sync_codex_entries().is_err());
+        let summary = l.sync_summary().unwrap().last_error;
+        assert!(
+            summary.starts_with("Devin: ") && summary.contains("ending in devin"),
+            "{summary}"
+        );
+        assert!(fs::read_dir(&real).unwrap().next().is_none());
+    }
+    assert!(claude_finder(&home).is_file());
+}

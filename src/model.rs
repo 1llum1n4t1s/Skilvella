@@ -224,6 +224,9 @@ pub struct SkillDetail {
     pub content: String,
     pub revision: String,
     pub files: Vec<String>,
+    /// 読めないフォルダーなどがあり、`files` に含められなかった範囲がある。
+    #[serde(skip)]
+    pub files_incomplete: bool,
     pub history: Vec<HistoryEntry>,
     /// スキルの原本フォルダー（`SKILL.md` のあるフォルダー）の絶対パス。
     /// 公開判定を通ったMCPの `load_skill` だけが返し、画面・APIの直列化には含めない。

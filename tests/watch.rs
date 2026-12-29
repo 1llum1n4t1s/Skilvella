@@ -167,3 +167,34 @@ async fn relocated_source_is_watched_at_its_new_location() {
     task.0.abort();
     let _ = (&mut task.0).await;
 }
+
+/// 監視の走査が不在の印を外した場合も、戻ったフォルダーの監視を張り直す。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn returned_source_is_rewatched_after_another_folder_triggers_the_scan() {
+    let (state, source) = fixture();
+    let other = source.with_file_name("other");
+    fs::create_dir_all(&other).unwrap();
+    let path = other.clone();
+    state
+        .run_mut(move |library| library.add_source("other", &path))
+        .await
+        .unwrap();
+    let mut task = WatchTask(watch::start(state.clone()));
+    state.rescan.notify_one();
+    external_edit(&state, &source, "beforeremovaltoken", &task).await;
+    let trigger = |count: u32| fs::write(other.join("note.txt"), count.to_string()).unwrap();
+
+    fs::remove_dir_all(&source).unwrap();
+    trigger(1);
+    wait_for_index(&state, "beforeremovaltoken", true, &task).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    fs::create_dir_all(source.join("demo")).unwrap();
+    fs::write(source.join("demo/SKILL.md"), content("recreatedtoken")).unwrap();
+    trigger(2);
+    wait_for_index(&state, "recreatedtoken", false, &task).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    external_edit(&state, &source, "externalrecreatedtoken", &task).await;
+    task.0.abort();
+    let _ = (&mut task.0).await;
+}

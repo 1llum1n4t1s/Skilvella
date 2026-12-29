@@ -29,7 +29,7 @@
   "同梱アイコンのサイズが不正です": "The bundled icon has an invalid size",
   "同梱アイコンの画像範囲が不正です": "The bundled icon has an invalid image range",
   "同梱アイコンを読み込めませんでした": "Could not load the bundled icon",
-  "フォルダーの自動選択を利用できないため、以前の設定を維持しました: {error}": "Automatic directory selection unavailable; retained previous settings: {error}",
+  "既定フォルダーを利用できないため、以前の設定を維持しました: {error}": "Default folder unavailable; retained previous settings: {error}",
   "--data-dir にはパスが必要です": "--data-dir needs a path",
   "--port には番号が必要です": "--port needs a number",
   "ポート番号が不正です": "Invalid port",

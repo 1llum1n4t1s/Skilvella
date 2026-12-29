@@ -29,7 +29,7 @@
   "同梱アイコンのサイズが不正です": "O ícone incluído tem um tamanho inválido",
   "同梱アイコンの画像範囲が不正です": "O ícone incluído tem um intervalo de imagem inválido",
   "同梱アイコンを読み込めませんでした": "Não foi possível carregar o ícone incluído",
-  "フォルダーの自動選択を利用できないため、以前の設定を維持しました: {error}": "A seleção automática de pasta não está disponível; as configurações anteriores foram mantidas: {error}",
+  "既定フォルダーを利用できないため、以前の設定を維持しました: {error}": "A pasta padrão não está disponível; as configurações anteriores foram mantidas: {error}",
   "--data-dir にはパスが必要です": "--data-dir exige um caminho",
   "--port には番号が必要です": "--port exige um número",
   "ポート番号が不正です": "Número de porta inválido",

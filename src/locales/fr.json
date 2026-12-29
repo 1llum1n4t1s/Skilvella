@@ -29,7 +29,7 @@
   "同梱アイコンのサイズが不正です": "L’icône intégrée a une taille non valide",
   "同梱アイコンの画像範囲が不正です": "L’icône intégrée a une plage d’image non valide",
   "同梱アイコンを読み込めませんでした": "Impossible de charger l’icône intégrée",
-  "フォルダーの自動選択を利用できないため、以前の設定を維持しました: {error}": "La sélection automatique du dossier est indisponible ; les réglages précédents ont été conservés : {error}",
+  "既定フォルダーを利用できないため、以前の設定を維持しました: {error}": "Le dossier par défaut est indisponible ; les réglages précédents ont été conservés : {error}",
   "--data-dir にはパスが必要です": "--data-dir nécessite un chemin",
   "--port には番号が必要です": "--port nécessite un numéro",
   "ポート番号が不正です": "Numéro de port non valide",

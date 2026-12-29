@@ -1125,7 +1125,7 @@ fn literal_unicode_search_filters_and_path_boundaries() {
     let duplicate = library
         .search(
             SearchQuery {
-                status: "duplicates".into(),
+                status: "duplicate".into(),
                 ..Default::default()
             },
             false,
@@ -1912,7 +1912,7 @@ fn same_name_siblings_load_only_the_shallowest_and_stay_hidden() {
     assert_eq!(ignored_ids(&base).len(), 2);
     let sources = library.sources().unwrap();
     assert_eq!((sources[0].skill_count, sources[0].error_count), (2, 0));
-    for status in ["missing", "duplicates", "error"] {
+    for status in ["missing", "duplicate", "error"] {
         let query = SearchQuery {
             status: status.into(),
             ..Default::default()
@@ -2180,7 +2180,7 @@ fn same_name_in_different_sources_stays_loaded_in_both() {
     library.scan().unwrap();
     assert_eq!(paths_named(&library, "twin", false).len(), 2);
     let query = SearchQuery {
-        status: "duplicates".into(),
+        status: "duplicate".into(),
         ..Default::default()
     };
     assert_eq!(library.search(query, false).unwrap().total, 2);
@@ -2651,4 +2651,97 @@ fn index_updates_touch_only_changed_rows_and_skip_ignored_duplicates() {
         .unwrap();
     assert!(ignored_ids(&base).is_empty());
     assert_eq!(indexed(&ignored[0]).len(), 1);
+}
+
+/// 部分走査でも、読めない範囲の外で消えた行は不在になり、同名の深い側が昇格する。
+#[test]
+fn partial_scan_marks_vanished_rows_outside_the_unreadable_range_missing() {
+    let (base, library, source) = fixture();
+    write_skill(&source, "grp/x", "inside");
+    write_skill(&source, "top", "twin");
+    write_skill(&source, "deep/inner/leaf", "twin");
+    library.scan().unwrap();
+    assert_eq!(paths_named(&library, "twin", false), ["top/SKILL.md"]);
+    if !deny_listing(&source.join("grp")) {
+        return;
+    }
+    fs::remove_dir_all(source.join("top")).unwrap();
+    let scanned = library.scan();
+    allow_listing(&source.join("grp"));
+    assert!(scanned.unwrap().errors > 0, "the scan must be partial");
+    let present = library
+        .search(
+            SearchQuery {
+                status: "present".into(),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let mut paths: Vec<_> = present
+        .skills
+        .iter()
+        .map(|s| s.relative_path.as_str())
+        .collect();
+    paths.sort_unstable();
+    assert_eq!(
+        paths,
+        [
+            "alpha/SKILL.md",
+            "deep/inner/leaf/SKILL.md",
+            "grp/x/SKILL.md"
+        ]
+    );
+    assert!(ignored_ids(&base).is_empty());
+}
+
+/// 非ASCIIの大文字小文字だけの改名で残った不在行は削除できる。
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn forget_missing_removes_the_row_left_by_a_non_ascii_case_rename() {
+    let (_base, library, source) = fixture();
+    write_skill(&source, "Über", "umlaut");
+    library.scan().unwrap();
+    fs::rename(source.join("Über"), source.join("parked")).unwrap();
+    fs::rename(source.join("parked"), source.join("über")).unwrap();
+    // 改名後の行が同名の重複で不採用になっていても、古い行だけを消せる。
+    write_skill(&source, "a", "umlaut");
+    library.scan().unwrap();
+    let query = SearchQuery {
+        status: "missing".into(),
+        ..Default::default()
+    };
+    assert_eq!(library.search(query.clone(), false).unwrap().total, 1);
+    assert_eq!(
+        library
+            .forget_missing(query, RepositorySelection::default(), 1)
+            .unwrap(),
+        1
+    );
+    assert_eq!(paths_named(&library, "umlaut", false), ["a/SKILL.md"]);
+}
+
+/// 読めない子フォルダーがあっても、残りの参照ファイルと詳細は取得できる。
+#[test]
+fn unreadable_child_folder_only_drops_its_own_reference_files() {
+    let (_base, library, source) = fixture();
+    let alpha = id(&library);
+    publish(&library, &alpha);
+    for dir in ["alpha/open", "alpha/locked"] {
+        fs::create_dir_all(source.join(dir)).unwrap();
+        fs::write(source.join(dir).join("note.txt"), "note").unwrap();
+    }
+    let complete = library.detail(&alpha, true).unwrap();
+    assert!(!complete.files_incomplete);
+    if !deny_listing(&source.join("alpha/locked")) {
+        return;
+    }
+    let partial = library.detail(&alpha, true);
+    allow_listing(&source.join("alpha/locked"));
+    let partial = partial.unwrap();
+    assert!(partial.files_incomplete);
+    assert_eq!(
+        partial.files,
+        ["SKILL.md", "open/note.txt", "reference.txt"]
+    );
 }
