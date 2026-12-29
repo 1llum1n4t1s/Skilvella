@@ -233,6 +233,25 @@ async fn draft_page_for_missing_skill_keeps_draft_and_hides_internal_error() {
     assert!(!body.contains("Query returned no rows"));
     assert!(!body.contains("Skill not found"));
 
+    // 本文の先頭の空行は、HTMLが textarea 直後の改行を1つ捨てても残る。
+    for (path, fields) in [
+        ("skills/no-such-id/content", "revision=r1"),
+        ("skills/create", "source=local&relative_dir=x"),
+    ] {
+        let body = common::form_post(&Client::new(), format!("{}/{path}", server.base))
+            .body(format!(
+                "csrf={}&content=%0ALEADING-BLANK&{fields}",
+                state.csrf
+            ))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(body.contains(">\n\nLEADING-BLANK</textarea>"), "{path}");
+    }
+
     // 復元: 履歴もスキルもない場合は、再表示も失敗して404の専用画面になる。
     let response = common::form_post(
         &Client::new(),

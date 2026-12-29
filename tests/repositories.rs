@@ -733,6 +733,26 @@ async fn repository_selection_scopes_search_counts_and_pagination() {
     assert!(top.contains("repository=repo\""));
     assert!(top.contains("repository=\""));
     assert!(top.contains("現在のファイル: 51 · 見つからない: 1</span>"));
+    // 検索語や条件で絞り込んだ一覧には、取得元ごとの一括設定を出さない。
+    for narrowed in ["?q=skill", "?tag=chosen"] {
+        let body = get(narrowed).send().await.unwrap().text().await.unwrap();
+        assert!(!body.contains("id=\"repository-bulk-form\""), "{narrowed}");
+    }
+    // 登録のないフォルダーの指定は、全体の一覧ではなく「見つからない」画面にする。
+    let unknown_source = get("?source=nope").send().await.unwrap();
+    assert_eq!(unknown_source.status(), reqwest::StatusCode::NOT_FOUND);
+    let body = unknown_source.text().await.unwrap();
+    assert!(body.contains("この取得元（フォルダー）は見つかりません。"));
+    assert!(!body.contains("skill-name"));
+    // 操作は完了しているため、通知を付けた戻り先は全体の一覧にする。
+    for gone in [
+        "?source=nope&status=missing&message=skills-updated",
+        "?repository_source=nope&repository=x&message=skills-updated",
+    ] {
+        let response = get(gone).send().await.unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK, "{gone}");
+        assert_eq!(response.url().query(), Some("message=skills-updated"));
+    }
     // フォルダーの一覧は設定画面にも出し、ライブラリでは表示中の項目だけを選択中にする。
     let folder_nav = |body: &str| {
         let start = body.find("<nav class=\"folder-nav\"").unwrap();

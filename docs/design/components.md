@@ -10,7 +10,7 @@
 | `src/service.rs` | 待受ソケットとLibraryを保持し、HTTP/MCP・監視の起動、正常終了、プロセス内再起動を制御 |
 | `src/update.rs` | 最新版の確認、配布アーカイブの共通検証、更新ヘルパーによる実行ファイルの置換・再起動・復元 |
 | `src/update/auto.rs` | Setup版（Velopack）の自動更新。設定（`app-update.json`）・24時間の間引き・取得と適用。詳細は [velopack-updates.md](velopack-updates.md) |
-| `src/update/cleanup.rs` | 起動時に1回、古い更新ステージと自動更新設定の一時ファイルだけを片付ける。詳細は [app-updates.md](app-updates.md) |
+| `src/update/cleanup.rs` | 起動時に1回、古い更新ステージと自動更新設定の一時ファイルだけを片付ける。詳細は [update-cleanup.md](update-cleanup.md) |
 | `src/bin/skilvella-release.rs`、`src/update/release.rs`、`src/update/release/` | `release-tools` 機能でビルドする配布専用CLIと、公開前の更新回帰（`release_update`）の起点・候補の用意（`regression.rs`）。アーカイブの梱包、同梱READMEのリンク書き換え（Setup用の `readme` を含む）、チェックサムの生成、公開前の検証を担当 |
 | `src/desktop/` | WindowsのトレイとmacOSのメニューバーのアイコン、既定ブラウザーでの管理画面表示。OSイベント処理をメインスレッドで行う |
 | `src/lib.rs` / `AppState` | Library・起動ごとのCSRFトークン・再スキャン通知の共有。`run` で同期I/Oを `spawn_blocking` へ送り、`run_mut` で変更後のCodex入口同期を待つ |

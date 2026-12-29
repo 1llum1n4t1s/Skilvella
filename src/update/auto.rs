@@ -18,9 +18,10 @@
 //!   この関数だけを直す。
 use anyhow::{Context, ensure};
 use std::{
+    ffi::OsString,
     fs,
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -169,6 +170,35 @@ pub fn should_check(settings: &AutoUpdateSettings, now: u64) -> bool {
     settings.auto_update && is_due(settings.last_checked_at, now)
 }
 
+/// 起動引数の `--data-dir`（なければ `default`）から、設定を読むデータフォルダーを決める。
+///
+/// 引数の解析より前に使うため、失敗も終了もしない。決められなければ `None`。
+pub fn data_dir_from_args(
+    args: impl IntoIterator<Item = OsString>,
+    default: Option<PathBuf>,
+) -> Option<PathBuf> {
+    let mut args = args.into_iter();
+    let mut data_dir = None;
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--data-dir") => data_dir = Some(PathBuf::from(args.next()?)),
+            // 値を取る引数は、値を別の引数と取り違えないように読み飛ばす。
+            Some("--port") => {
+                args.next();
+            }
+            _ => {}
+        }
+    }
+    data_dir.or(default)
+}
+
+/// 起動時に取得済みの更新を適用するか。単独で起動し、自動更新がONの場合だけ。
+///
+/// データフォルダーを決められない・設定を読めない場合は、既定のONとして扱う。
+pub fn apply_on_startup(sole_instance: bool, data_dir: Option<&Path>) -> bool {
+    sole_instance && data_dir.is_none_or(|dir| load_settings(dir).auto_update)
+}
+
 #[cfg(all(windows, feature = "windows-installer"))]
 pub use installer::{is_sole_instance, manual_check, restart_to_apply, spawn_background};
 
@@ -177,7 +207,7 @@ pub use installer::{is_sole_instance, manual_check, restart_to_apply, spawn_back
 mod installer {
     use super::*;
     use crate::update::UpdateInfo;
-    use std::{path::PathBuf, sync::TryLockError};
+    use std::sync::TryLockError;
     use velopack::{UpdateCheck, UpdateManager, sources::UpdateSource};
 
     /// 本番の更新元。公開先（R2）の固定URLで、`releases.win.json` と
@@ -489,6 +519,46 @@ mod tests {
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, [SETTINGS_FILE]);
+    }
+
+    #[test]
+    fn startup_apply_needs_a_sole_instance_and_auto_update() {
+        let dir = scratch();
+        // 設定がない・壊れている場合は既定のON。
+        assert!(apply_on_startup(true, Some(&dir)));
+        fs::write(dir.join(SETTINGS_FILE), b"{ broken").unwrap();
+        assert!(apply_on_startup(true, Some(&dir)));
+        set_auto_update(&dir, false).unwrap();
+        assert!(!apply_on_startup(true, Some(&dir)));
+        assert!(!apply_on_startup(false, Some(&dir)));
+        set_auto_update(&dir, true).unwrap();
+        assert!(apply_on_startup(true, Some(&dir)));
+        assert!(!apply_on_startup(false, Some(&dir)));
+        assert!(apply_on_startup(true, None));
+        assert!(!apply_on_startup(false, None));
+    }
+
+    #[test]
+    fn data_dir_comes_from_the_startup_arguments() {
+        let from = |args: &[&str]| {
+            data_dir_from_args(
+                args.iter().map(std::ffi::OsString::from),
+                Some("default".into()),
+            )
+        };
+        assert_eq!(from(&[]), Some("default".into()));
+        assert_eq!(from(&["--no-tray", "--port", "0"]), Some("default".into()));
+        assert_eq!(
+            from(&["--port", "0", "--data-dir", "chosen"]),
+            Some("chosen".into())
+        );
+        // Velopackのフック起動や不正な引数でも止めない。
+        assert_eq!(
+            from(&["--veloapp-install", "1.0.0"]),
+            Some("default".into())
+        );
+        assert_eq!(from(&["--data-dir"]), None);
+        assert_eq!(data_dir_from_args([], None), None);
     }
 
     #[test]

@@ -1182,6 +1182,23 @@ async fn skill_pages_show_invocation_commands_matching_exported_entries() {
     let detail = get(format!("/skills/{alpha_id}")).await;
     assert!(!detail.contains("class=\"command\""));
     assert!(detail.contains("「自動選択のみ」のため、選んだ同期先にはコマンドがありません。"));
+
+    // 同じコマンドになるクライアント名は、表示言語の区切りで並べる。
+    state
+        .library
+        .set_codex_policy(&alpha_id, true, true)
+        .unwrap();
+    state
+        .library
+        .set_clients_enabled(&[(SkillClient::Claude, true), (SkillClient::Grok, true)])
+        .unwrap();
+    let detail = get(format!("/skills/{alpha_id}")).await;
+    let joined = format!(
+        "{}、{}",
+        SkillClient::Claude.label(),
+        SkillClient::Grok.label()
+    );
+    assert!(detail.contains(&joined), "{detail}");
 }
 
 /// 原本のコマンド表から見つけたサブコマンドが、コマンド候補のスキルの詳細にだけ出ることを確かめる。

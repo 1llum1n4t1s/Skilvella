@@ -154,8 +154,16 @@ fn main() -> anyhow::Result<()> {
     windows_startup::attach_parent_console();
     #[cfg(all(windows, feature = "windows-installer"))]
     velopack::VelopackApp::build()
-        // 稼働中に2つ目を起動しても、更新の適用で1つ目を強制終了させない。
-        .set_auto_apply_on_startup(skilvella::update::auto::is_sole_instance())
+        // 稼働中に2つ目を起動しても、更新の適用で1つ目を強制終了させない。自動更新がOFFなら適用しない。
+        // is_sole_instance は稼働中の印を作るため、設定にかかわらず必ず呼ぶ（引数は先に評価される）。
+        .set_auto_apply_on_startup(skilvella::update::auto::apply_on_startup(
+            skilvella::update::auto::is_sole_instance(),
+            skilvella::update::auto::data_dir_from_args(
+                env::args_os().skip(1),
+                default_data_dir().ok(),
+            )
+            .as_deref(),
+        ))
         // インストール直後: サインイン時の自動起動をSetup版へ向ける（ZIP版の登録を引き継ぐ。
         // windows_startup::take_over_at_logon を参照）。高速フックはVelopackに時間制限があり、
         // 失敗してもインストールを止めないため、結果は無視する。

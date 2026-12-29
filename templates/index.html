@@ -31,7 +31,7 @@
 {% if let Some(f) = folder %}{% if group.is_none() %}
 <section class="panel folder-info" aria-label="{{ locale.text("フォルダーの情報") }}">
   <p class="folder-location"><span class="muted">{{ locale.text("場所") }}</span><code>{{ self.display_path(f.path) }}</code>{% if f.alias == directory.source_alias %}<span class="badge">{{ locale.text("既定") }}</span>{% endif %}</p>
-  <p class="note">{{ locale.text("スキル") }} {{ f.skill_count }}{{ locale.text("件") }}{% if f.error_count > 0 %} · <span class="error-text">{{ locale.text("読み取りエラー・見つからない") }} {{ f.error_count }}{{ locale.text("件") }}</span>{% endif %}{% if f.display_name != f.alias %} · {{ locale.text("識別子") }}: <code>{{ f.alias }}</code>{% endif %}</p>
+  <p class="note">{% let skill_total = f.skill_count.to_string() %}{{ locale.format("スキル: {count}件", [("count", skill_total.as_str())]) }}{% if f.error_count > 0 %}{% let error_total = f.error_count.to_string() %} · <span class="error-text">{{ locale.format("読み取りエラー・見つからない: {count}件", [("count", error_total.as_str())]) }}</span>{% endif %}{% if f.display_name != f.alias %} · {{ locale.text("識別子") }}: <code>{{ f.alias }}</code>{% endif %}</p>
   {% if f.native_discovery_unknown %}<p class="notice warning">{{ locale.text("エージェントの標準探索先かどうか確認できません。フォルダーやドライブへの接続・読み取り権限を確認してください。") }}</p>
   {% else if f.native_discovery %}<p class="notice warning">{{ locale.text("エージェントもこのフォルダーを直接読み込みます。二重読み込みを避けるには、標準探索先以外にスキルを配置して、そのフォルダーを登録してください。") }}</p>{% endif %}
   {% if f.unavailable %}<p class="notice warning" id="folder-unavailable">{{ locale.text("このフォルダーを読み取れません。別の場所へ移動した場合は「フォルダーの場所を変更」で新しい場所を指定し、不要な場合は「管理から外す」を選んでください。") }}</p>{% endif %}

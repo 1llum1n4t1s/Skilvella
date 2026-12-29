@@ -399,14 +399,19 @@ async fn set_search_only(
     if let Some(response) = csrf_error(locale, &state, &form.csrf) {
         return response;
     }
+    let (scope, source) = (selection.clone(), query.source.clone());
     match state
-        .run_mut(move |lib| lib.set_search_only(form.enabled))
+        .run_mut(move |lib| {
+            lib.set_search_only(form.enabled)?;
+            folder_is_gone(&lib, &scope, &source)
+        })
         .await
     {
-        Ok(()) if form.back == "library" => {
+        Ok(true) if form.back == "library" => Redirect::to("/").into_response(),
+        Ok(false) if form.back == "library" => {
             Redirect::to(&list_url(raw.as_deref(), &selection, &query)).into_response()
         }
-        Ok(()) => Redirect::to("/settings#codex").into_response(),
+        Ok(_) => Redirect::to("/settings#codex").into_response(),
         Err(e) => failure(locale, e),
     }
 }
@@ -622,8 +627,8 @@ async fn check_update(
     let task = crate::update::check;
     match tokio::task::spawn_blocking(task).await {
         Ok(Ok(info)) => axum::Json(info).into_response(),
-        Ok(Err(error)) => update_failure(locale, error.to_string()),
-        Err(error) => update_failure(locale, error.to_string()),
+        Ok(Err(error)) => update_failure(locale, &error),
+        Err(error) => update_failure(locale, &error.into()),
     }
 }
 /// 更新操作は画面のJavaScriptだけが呼ぶため、トークン不一致もJSONで返す。
@@ -643,8 +648,19 @@ fn update_csrf_error(locale: Locale, state: &AppState, token: &str) -> Option<Re
             .into_response()
     })
 }
-fn update_failure(locale: Locale, message: String) -> Response {
-    let text = errors::describe(locale, &message);
+/// 更新の失敗理由。要約は辞書にある文だけにし（なければ空）、原因の全文は詳細に出す。
+fn update_error_text(locale: Locale, error: &anyhow::Error) -> ErrorText {
+    let top = error.to_string();
+    let full = format!("{error:#}");
+    let text = errors::describe(locale, &top);
+    let known = text.detail.is_some() || errors::is_japanese(&top);
+    ErrorText {
+        summary: if known { text.summary } else { String::new() },
+        detail: Some(full),
+    }
+}
+fn update_failure(locale: Locale, error: &anyhow::Error) -> Response {
+    let text = update_error_text(locale, error);
     (
         StatusCode::BAD_GATEWAY,
         axum::Json(serde_json::json!({"error": text.summary, "detail": text.detail})),
@@ -661,21 +677,33 @@ async fn install_update(
     }
     // Setup版は取得後にVelopackへ適用を依頼する。応答を返してから通常の終了処理へ進む。
     #[cfg(all(windows, feature = "windows-installer"))]
-    let result = tokio::task::spawn_blocking(crate::update::auto::restart_to_apply).await;
+    let task = crate::update::auto::restart_to_apply;
     #[cfg(not(all(windows, feature = "windows-installer")))]
-    let result = tokio::task::spawn_blocking(|| {
+    let task = || {
         let prepared = crate::update::prepare_install()?;
         crate::update::spawn_installer(prepared)
-    })
-    .await;
-    match result {
-        Ok(Ok(())) => {
-            state.shutdown.notify_one();
-            axum::Json(serde_json::json!({"restarting": true})).into_response()
-        }
-        Ok(Err(error)) => update_failure(locale, error.to_string()),
-        Err(error) => update_failure(locale, error.to_string()),
+    };
+    match install_then_notify(state.shutdown.clone(), task).await {
+        Ok(()) => axum::Json(serde_json::json!({"restarting": true})).into_response(),
+        Err(error) => update_failure(locale, &error),
     }
+}
+/// 更新の適用を依頼し、成功したら終了を通知する。
+///
+/// 切断でハンドラーの future が破棄されても処理は最後まで走るため、通知も処理と同じ閉包で行う。
+async fn install_then_notify(
+    shutdown: std::sync::Arc<tokio::sync::Notify>,
+    install: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
+) -> anyhow::Result<()> {
+    tokio::task::spawn_blocking(move || {
+        let result = install();
+        match &result {
+            Ok(()) => shutdown.notify_one(),
+            Err(error) => eprintln!("Update installation failed: {error:#}"),
+        }
+        result
+    })
+    .await?
 }
 #[derive(Deserialize)]
 struct AutoUpdateForm {
@@ -929,11 +957,15 @@ fn change_list(locale: Locale, record: &BulkRecord) -> String {
     if let Some(policy) = &record.codex {
         parts.push(locale.text(mode_label(policy.mode_name())).to_owned());
     }
-    parts.join(if locale.language() == "ja" {
+    parts.join(list_separator(locale))
+}
+/// 項目を並べるときの区切り。
+fn list_separator(locale: Locale) -> &'static str {
+    if locale.language() == "ja" {
         "、"
     } else {
         ", "
-    })
+    }
 }
 fn changed_text(locale: Locale, record: &BulkRecord) -> String {
     locale.format(
@@ -1351,11 +1383,15 @@ impl IndexPage {
     /// 一覧の行に出す呼び出しコマンド（クライアント名, コマンド）。
     /// 使い方が「検索のみ」の行も返し、表示の切替は画面側（`data-command-visible`）で行う。
     fn skill_commands(&self, id: &str) -> Vec<(String, String)> {
-        command_list(&self.clients, self.commands.get(id))
+        command_list(self.locale, &self.clients, self.commands.get(id))
     }
     /// 「自動選択のみ」の行に出すコマンド。コマンドを隠せるクライアントは除く。
     fn skill_commands_automatic_only(&self, id: &str) -> Vec<(String, String)> {
-        command_list(&self.automatic_only_clients, self.commands.get(id))
+        command_list(
+            self.locale,
+            &self.automatic_only_clients,
+            self.commands.get(id),
+        )
     }
     fn policy_mode(&self, id: &str) -> &'static str {
         let Some(Some(policy)) = self.policies.get(id) else {
@@ -1392,7 +1428,7 @@ impl IndexPage {
     }
     /// 取得元ごとの一括設定は、絞り込みのない「すべてのスキル」でだけ表示する。
     fn show_repository_bulk(&self) -> bool {
-        self.folder.is_none() && self.query.status == "present" && !self.groups.is_empty()
+        !self.scoped() && self.query.status == "present" && !self.groups.is_empty()
     }
 }
 fn display_path(path: &str) -> String {
@@ -1472,13 +1508,61 @@ struct LibraryForms {
     directory_draft: Option<String>,
     relocate_draft: Option<String>,
 }
+/// 操作の完了通知で戻った先のフォルダーが、別の画面で管理から外されている場合の一覧のURL。
+/// 完了した操作を「見つからない」画面で失敗に見せないため、通知だけを残して全体の一覧へ移す。
+fn without_list_conditions(raw: &str) -> String {
+    const CONDITIONS: [&str; 9] = [
+        "repository_source",
+        "repository",
+        "q",
+        "source",
+        "tag",
+        "category",
+        "status",
+        "policy",
+        "offset",
+    ];
+    let kept: Vec<&str> = raw
+        .split('&')
+        .filter(|pair| !CONDITIONS.contains(&pair.split('=').next().unwrap_or_default()))
+        .collect();
+    format!("/?{}", kept.join("&"))
+}
+/// 一覧の条件が指すフォルダーが管理から外れているか。
+fn folder_is_gone(
+    lib: &Library,
+    selection: &RepositorySelection,
+    source: &str,
+) -> anyhow::Result<bool> {
+    let alias = if selection.repository_source.is_empty() {
+        source
+    } else {
+        &selection.repository_source
+    };
+    Ok(!alias.is_empty() && !lib.sources()?.iter().any(|source| source.alias == alias))
+}
 async fn index(
     Extension(locale): Extension<Locale>,
     State(state): State<AppState>,
+    RawQuery(raw): RawQuery,
     Query(query): Query<SearchQuery>,
     Query(selection): Query<RepositorySelection>,
     Query(notice): Query<Notice>,
 ) -> Response {
+    if !notice.message.is_empty() {
+        let (scope, source) = (selection.clone(), query.source.clone());
+        match state
+            .run(move |lib| folder_is_gone(&lib, &scope, &source))
+            .await
+        {
+            Ok(true) => {
+                return Redirect::to(&without_list_conditions(raw.as_deref().unwrap_or_default()))
+                    .into_response();
+            }
+            Ok(false) => {}
+            Err(e) => return failure(locale, e),
+        }
+    }
     let undo = notice
         .undo_id()
         .and_then(|id| state.bulk_undo.get(id).map(|record| (id, record)));
@@ -1597,6 +1681,15 @@ async fn library_page(
                 String::new()
             };
             let folder = sources.iter().find(|s| s.alias == query.source).cloned();
+            // 登録のないフォルダーの指定は、全体の一覧に見せかけない。
+            // 場所の変更に失敗した再表示だけは、入力と理由を残すため一覧のまま出す。
+            if folder.is_none()
+                && !query.source.is_empty()
+                && selection.repository_source.is_empty()
+                && forms.relocate_draft.is_none()
+            {
+                return error(locale, StatusCode::NOT_FOUND, SOURCE_NOT_FOUND);
+            }
             let group = groups
                 .iter()
                 .find(|g| {
@@ -1712,12 +1805,13 @@ async fn set_directory(
     match state
         .run_mut(move |library| {
             let report = library.set_directory(&mode, &path)?;
+            // 切断でハンドラーが破棄されても監視の更新が届くよう、成功した直後に通知する。
+            library.rescan.notify_one();
             Ok((report, library.directory_settings()?.source_alias))
         })
         .await
     {
         Ok((report, alias)) => {
-            state.rescan.notify_one();
             let target = if alias.is_empty() {
                 "/".to_owned()
             } else {
@@ -1814,19 +1908,19 @@ async fn add_source(
         state
             .run_mut(move |lib| {
                 let path = std::path::Path::new(&path);
-                if alias.is_empty() {
-                    lib.add_folder(path)
+                let added = if alias.is_empty() {
+                    lib.add_folder(path)?
                 } else {
-                    lib.add_source(&alias, path).map(|report| (alias, report))
-                }
+                    let report = lib.add_source(&alias, path)?;
+                    (alias, report)
+                };
+                lib.rescan.notify_one();
+                Ok(added)
             })
             .await
     };
     match result {
-        Ok((alias, report)) => {
-            state.rescan.notify_one();
-            redirect(&folder_url(&alias), &scan_notice("folder-added", report))
-        }
+        Ok((alias, report)) => redirect(&folder_url(&alias), &scan_notice("folder-added", report)),
         Err(e) => {
             let (message, message_detail) =
                 folder_error_text(locale, "登録できませんでした: {detail}", e);
@@ -1855,11 +1949,15 @@ async fn remove_source(
     if let Some(r) = csrf_error(locale, &state, &f.csrf) {
         return r;
     }
-    match state.run_mut(move |lib| lib.remove_source(&f.alias)).await {
-        Ok(_) => {
-            state.rescan.notify_one();
-            redirect("/", "source-removed")
-        }
+    match state
+        .run_mut(move |lib| {
+            lib.remove_source(&f.alias)?;
+            lib.rescan.notify_one();
+            Ok(())
+        })
+        .await
+    {
+        Ok(_) => redirect("/", "source-removed"),
         Err(e) => failure(locale, e),
     }
 }
@@ -1890,17 +1988,18 @@ async fn relocate_source(
         ))
     } else {
         state
-            .run_mut(move |lib| lib.relocate_source(&alias, std::path::Path::new(&path)))
+            .run_mut(move |lib| {
+                let report = lib.relocate_source(&alias, std::path::Path::new(&path))?;
+                lib.rescan.notify_one();
+                Ok(report)
+            })
             .await
     };
     match result {
-        Ok(report) => {
-            state.rescan.notify_one();
-            redirect(
-                &folder_url(&form.alias),
-                &scan_notice("folder-relocated", report),
-            )
-        }
+        Ok(report) => redirect(
+            &folder_url(&form.alias),
+            &scan_notice("folder-relocated", report),
+        ),
         Err(error) => {
             let (message, message_detail) = folder_error_text(
                 locale,
@@ -2014,11 +2113,15 @@ async fn scan(
     if let Some(r) = csrf_error(locale, &state, &f.csrf) {
         return r;
     }
-    match state.run_mut(|lib| lib.scan()).await {
-        Ok(r) => {
-            state.rescan.notify_one();
-            repository_redirect(&f.selection, &f.source, &scan_notice("scan", r))
-        }
+    match state
+        .run_mut(|lib| {
+            let report = lib.scan()?;
+            lib.rescan.notify_one();
+            Ok(report)
+        })
+        .await
+    {
+        Ok(r) => repository_redirect(&f.selection, &f.source, &scan_notice("scan", r)),
         Err(e) => failure(locale, e),
     }
 }
@@ -2336,7 +2439,11 @@ async fn repository_bulk(
 }
 /// 有効なクライアントごとの呼び出しコマンド（クライアント名, コマンド）。
 /// Codex以外は同じ `/name` になるため、同じコマンドは1つにまとめて名前を並べる。
-fn command_list(clients: &[SkillClient], name: Option<&String>) -> Vec<(String, String)> {
+fn command_list(
+    locale: Locale,
+    clients: &[SkillClient],
+    name: Option<&String>,
+) -> Vec<(String, String)> {
     let Some(name) = name else {
         return Vec::new();
     };
@@ -2349,14 +2456,18 @@ fn command_list(clients: &[SkillClient], name: Option<&String>) -> Vec<(String, 
         }
     }
     list.into_iter()
-        .map(|(labels, command)| (labels.join("・"), command))
+        .map(|(labels, command)| (labels.join(list_separator(locale)), command))
         .collect()
 }
 /// 派生入口名を、クライアントの組ごとのコマンド列（クライアント名, コマンド一覧）にまとめる。
-fn subcommand_list(clients: &[SkillClient], names: &[String]) -> Vec<(String, Vec<String>)> {
+fn subcommand_list(
+    locale: Locale,
+    clients: &[SkillClient],
+    names: &[String],
+) -> Vec<(String, Vec<String>)> {
     let mut groups: Vec<(String, Vec<String>)> = Vec::new();
     for name in names {
-        for (label, command) in command_list(clients, Some(name)) {
+        for (label, command) in command_list(locale, clients, Some(name)) {
             match groups.iter_mut().find(|(existing, _)| *existing == label) {
                 Some((_, commands)) => commands.push(command),
                 None => groups.push((label, vec![command])),
@@ -2392,7 +2503,7 @@ struct DetailPage {
     /// 通知の要約と違うときの原文。
     message_detail: Option<String>,
     dirty: bool,
-    /// 左列のフォルダー一覧（所属に `aria-current="location"`）。
+    /// 上の帯のメニューに出すフォルダー一覧（所属に `aria-current="location"`）。
     folder_nav: FolderNav,
     /// パンくずに出すフォルダー名と、取得元を確認できるときの取得元名。
     folder_name: String,
@@ -2492,12 +2603,12 @@ async fn detail_page(
                 .filter(|client| policy.command || !client.hides_automatic_only_command())
                 .collect::<Vec<_>>();
             let commands = if policy.command || policy.automatic {
-                command_list(&shown, names.get(&key))
+                command_list(locale, &shown, names.get(&key))
             } else {
                 Vec::new()
             };
             let subcommands = if policy.command {
-                subcommand_list(&shown, &lib.subcommand_commands(&key)?)
+                subcommand_list(locale, &shown, &lib.subcommand_commands(&key)?)
             } else {
                 Vec::new()
             };
@@ -2858,13 +2969,14 @@ async fn create(
     let dir = relative_dir.clone();
     let content = f.content.clone();
     match state
-        .run_mut(move |lib| lib.create_skill(&source, &dir, &content))
+        .run_mut(move |lib| {
+            let id = lib.create_skill(&source, &dir, &content)?;
+            lib.rescan.notify_one();
+            Ok(id)
+        })
         .await
     {
-        Ok(id) => {
-            state.rescan.notify_one();
-            redirect(&format!("/skills/{}", encoded(&id)), "skill-created")
-        }
+        Ok(id) => redirect(&format!("/skills/{}", encoded(&id)), "skill-created"),
         Err(e) => {
             let invalid = create_invalid_field(&format!("{e:#}"));
             let invalid_reason = if invalid.is_empty() {
@@ -3015,4 +3127,55 @@ async fn favicon() -> Response {
         crate::APP_ICON_ICO,
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{sync::Arc, time::Duration};
+    use tokio::{sync::Notify, time::timeout};
+
+    #[tokio::test]
+    async fn install_success_notifies_shutdown_even_if_the_request_is_dropped() {
+        let shutdown = Arc::new(Notify::new());
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let request = install_then_notify(shutdown.clone(), move || {
+            released.recv()?;
+            Ok(())
+        });
+        // 処理の途中で切断された場合と同じく、待つ側の future を破棄する。
+        assert!(timeout(Duration::from_millis(50), request).await.is_err());
+        release.send(()).unwrap();
+        timeout(Duration::from_secs(10), shutdown.notified())
+            .await
+            .expect("the shutdown notification was lost");
+    }
+
+    #[tokio::test]
+    async fn failed_install_does_not_notify_shutdown() {
+        let shutdown = Arc::new(Notify::new());
+        let result = install_then_notify(shutdown.clone(), || anyhow::bail!("failed")).await;
+        assert!(result.is_err());
+        assert!(
+            timeout(Duration::from_millis(50), shutdown.notified())
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn update_failure_keeps_the_cause_in_the_detail_only() {
+        let locale = Locale::english();
+        let known = anyhow::anyhow!("os cause").context("Cannot read update");
+        let text = update_error_text(locale, &known);
+        assert_eq!(
+            text.summary,
+            errors::describe(locale, "Cannot read update").summary
+        );
+        assert_eq!(text.detail.as_deref(), Some("Cannot read update: os cause"));
+        let unknown = anyhow::anyhow!("os cause").context("Download failed");
+        let text = update_error_text(locale, &unknown);
+        assert_eq!(text.summary, "");
+        assert_eq!(text.detail.as_deref(), Some("Download failed: os cause"));
+    }
 }

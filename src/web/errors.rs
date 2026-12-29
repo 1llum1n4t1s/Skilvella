@@ -246,7 +246,7 @@ const INDEX_MESSAGES: &[&str] = &[
     "呼び出し入口の索引ファイル {path} を作成できません。未完の索引一時ファイルを確認して再試行してください",
 ];
 
-fn is_japanese(text: &str) -> bool {
+pub(super) fn is_japanese(text: &str) -> bool {
     text.chars().any(|c| ('ぁ'..='ヿ').contains(&c))
 }
 

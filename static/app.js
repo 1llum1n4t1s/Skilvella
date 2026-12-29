@@ -25,9 +25,19 @@
   const t = (id, values = {}) => (Object.hasOwn(messages, id) ? messages[id] : id).replace(/\{(\w+)\}/g, (token, name) =>
     Object.hasOwn(values, name) ? values[name] : token);
   languageSelector?.addEventListener("change", () => languageSelector.form.requestSubmit());
+  // IMEの変換確定のキー入力は、一部のブラウザーでは isComposing が false で keyCode が 229 になる。
+  const isComposing = event => event.isComposing || event.keyCode === 229;
+  // 欄を操作不可にし、元に戻す関数を返す。最初から disabled の欄は戻すときも有効にしない。
+  const lockControls = controls => {
+    const locked = [...controls].filter(control => !control.disabled);
+    locked.forEach(control => { control.disabled = true; });
+    return () => locked.forEach(control => { control.disabled = false; });
+  };
+  const saveOnChangeForms = "form[data-save-on-change]:not(.codex-policy-form):not([data-async-save])";
+  const unlockSubmitted = [];
   // 設定の保存ボタンは出さない。チェック・選択は切り替えたとき、文字入力は確定したときに送る。
   // 行と詳細の非同期保存は、送信せずに専用の処理で保存する（二重送信を防ぐ）。
-  document.querySelectorAll("form[data-save-on-change]:not(.codex-policy-form):not([data-async-save])").forEach(form => {
+  document.querySelectorAll(saveOnChangeForms).forEach(form => {
     const save = () => {
       if (form.dataset.submitting === "true") return;
       form.requestSubmit();
@@ -39,7 +49,7 @@
       save();
     });
     form.addEventListener("keydown", event => {
-      if (event.key !== "Enter" || event.isComposing) return;
+      if (event.key !== "Enter" || isComposing(event)) return;
       if (!(event.target instanceof HTMLInputElement)) return;
       if (event.target.type === "checkbox" || event.target.type === "radio") return;
       event.preventDefault();
@@ -249,7 +259,7 @@
     editor.addEventListener("keydown", event => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "s") return;
       event.preventDefault();
-      if (event.isComposing || editor.dataset.submitting === "true") return;
+      if (isComposing(event) || editor.dataset.submitting === "true") return;
       editor.requestSubmit(editor.querySelector("button.primary"));
     });
   }
@@ -375,11 +385,14 @@
         control.disabled = true;
         if (control.dataset.busy) { control.dataset.originalLabel = control.textContent; control.textContent = control.dataset.busy; }
       }
+      // 応答前の次の切り替えは送られず捨てられるため、送る値が決まった後で欄も止める。
+      if (form.matches(saveOnChangeForms)) unlockSubmitted.push(lockControls(form.elements));
     }, 0);
   });
   window.addEventListener("pageshow", () => {
     saving = false;
     allScope = false;
+    unlockSubmitted.splice(0).forEach(unlock => unlock());
     for (const form of document.querySelectorAll("form[data-submitting]")) {
       delete form.dataset.submitting;
       for (const button of form.querySelectorAll("button[type=submit]")) { button.disabled = false; if (button.dataset.originalLabel) button.textContent = button.dataset.originalLabel; }
@@ -489,7 +502,7 @@
   // 「/」で絞り込み欄へ移動する。入力中・修飾キー付き・変換中は何もしない。折りたたまれていれば開く。
   if (filterInput) {
     document.addEventListener("keydown", event => {
-      if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || event.defaultPrevented) return;
+      if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey || isComposing(event) || event.defaultPrevented) return;
       const target = event.target;
       // 文字を打つ欄では「/」を入力させる。チェックボックスとラジオでは効く。
       if (target instanceof Element && target.closest("input:not([type=checkbox]):not([type=radio]), textarea, select, [contenteditable]:not([contenteditable=false])")) return;
@@ -1031,7 +1044,7 @@
       void save();
     });
     metadataForm.addEventListener("keydown", event => {
-      if (event.key !== "Enter" || event.isComposing || event.target.type === "checkbox" || !(event.target instanceof HTMLInputElement)) return;
+      if (event.key !== "Enter" || isComposing(event) || event.target.type === "checkbox" || !(event.target instanceof HTMLInputElement)) return;
       event.preventDefault();
       commit();
     });
@@ -1263,7 +1276,7 @@
 
   // ほかの画面から「ライブラリ」を押したとき、最後に見ていたフォルダー・絞り込み・ページへ戻す。
   // ライブラリの中では `/` のままにして、全体の一覧へ戻る入口を残す。
-  // 先頭は左列の「ライブラリ」。ほかに詳細・新規の戻る入口とエラー画面の入口がある。
+  // 先頭は上の帯の「ライブラリ」。ほかに詳細・新規の戻る入口とエラー画面の入口がある。
   const libraryLinks = [...document.querySelectorAll("[data-library-link]")];
   const libraryLink = libraryLinks[0];
   const libraryKey = "skilvella.library";
@@ -1280,6 +1293,10 @@
     try {
       if (libraryLink?.getAttribute("aria-current") === "page") {
         if (window.location.pathname === "/") sessionStorage.setItem(libraryKey, pickLibraryView(window.location.search));
+      } else if (window.location.pathname === "/") {
+        // 一覧を開けなかったエラー画面。同じ条件へ戻さず、全体の一覧を開く。
+        sessionStorage.removeItem(libraryKey);
+        libraryLinks.forEach(link => link.setAttribute("href", "/"));
       } else {
         const href = pickLibraryView(sessionStorage.getItem(libraryKey)?.slice(1) ?? "");
         libraryLinks.forEach(link => link.setAttribute("href", href));
@@ -1294,7 +1311,7 @@
     document.addEventListener("pointerdown", event => closeOutside(event.target));
     folderMenu.addEventListener("focusout", event => closeOutside(event.relatedTarget));
     folderMenu.addEventListener("keydown", event => {
-      if (event.key !== "Escape" || !folderMenu.open || event.isComposing) return;
+      if (event.key !== "Escape" || !folderMenu.open || isComposing(event)) return;
       event.preventDefault();
       folderMenu.open = false;
       folderMenu.querySelector("summary").focus();
@@ -1358,10 +1375,20 @@
     const checkButton = updates.querySelector("[data-update-check]");
     const installButton = updates.querySelector("[data-update-install]");
     const status = updates.querySelector("[data-update-status]");
+    const cause = updates.querySelector("[data-update-detail]");
     let busy = false;
     let info = null;
     function updateStatus(key, values = {}, detail = "") {
       status.textContent = t(key, values) + (detail ? " " + detail : "");
+      cause.hidden = true;
+    }
+    // 案内の文に理由の要約を続け、原因の全文は折りたたみに出す。
+    function updateFailed(key, error) {
+      updateStatus(key, {}, failureText(error));
+      if (!error.detail) return;
+      cause.querySelector("p").textContent = error.detail;
+      cause.open = false;
+      cause.hidden = false;
     }
     async function requestUpdate(action) {
       const response = await fetch(`/settings/updates/${action}`, {
@@ -1377,6 +1404,7 @@
         const error = new Error(typeof result.error === "string" ? result.error : `HTTP ${response.status}`);
         // アプリの再起動でトークンが変わった古い画面。接続の問題ではないため案内だけを表示する。
         error.reload = result.reload === true;
+        if (typeof result.detail === "string") error.detail = result.detail;
         throw error;
       }
       return result;
@@ -1400,7 +1428,7 @@
         info = null;
         installButton.hidden = true;
         if (error.reload) status.textContent = error.message;
-        else updateStatus("update-check-failed", {}, failureText(error));
+        else updateFailed("update-check-failed", error);
       } finally {
         busy = false;
         checkButton.disabled = false;
@@ -1432,11 +1460,23 @@
       if (busy || !info?.available || !info.supported || pendingConfirmation) return;
       pendingConfirmation = installButton;
       void (async () => {
+        let unlockForms = () => {};
         try {
-          if (!await askConfirmation({ message: t("update-confirm"), title: t("update-title"), action: t("update-title") })) return;
+          let confirmed;
+          try {
+            confirmed = await askConfirmation({ message: t("update-confirm"), title: t("update-title"), action: t("update-title") });
+          } finally {
+            // 適用と再起動待ちは長いため、確認の占有はダイアログを閉じた時点で解く。二重起動は busy で防ぐ。
+            pendingConfirmation = null;
+          }
+          if (!confirmed) return;
           busy = true;
           checkButton.disabled = true;
           installButton.disabled = true;
+          // 設定の保存で画面が移ると、進捗の表示と自動の再読み込みが失われる。
+          unlockForms = lockControls(document.querySelectorAll(
+            `${saveOnChangeForms} :is(input, select, textarea, button), [data-language-selector], form button:not([type]), form [type=submit]`,
+          ));
           updateStatus("update-downloading");
           await requestUpdate("install");
           updateStatus("update-restarting");
@@ -1447,10 +1487,9 @@
           installButton.hidden = true;
           busy = false;
           checkButton.disabled = false;
+          unlockForms();
           if (error.reload) status.textContent = error.message;
-          else updateStatus("update-install-failed", {}, failureText(error));
-        } finally {
-          pendingConfirmation = null;
+          else updateFailed("update-install-failed", error);
         }
       })();
     });

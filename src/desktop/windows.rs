@@ -13,8 +13,8 @@ use windows_sys::Win32::System::Com::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows_sys::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
-    ShellExecuteW,
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW, ShellExecuteW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -24,6 +24,15 @@ const OPEN_MANAGER: usize = 1;
 const RESTART_SERVICE: usize = 2;
 const QUIT: usize = 3;
 const CHECK_UPDATES: usize = 4;
+/// 登録に失敗したアイコンを再試行する間隔（200msの終了監視タイマーの回数。5秒）。
+const ICON_RETRY_TICKS: u32 = 25;
+/// 再試行の上限（約5分）。
+const ICON_RETRY_LIMIT: u32 = 60;
+
+/// 今回のタイマーで、アイコンの登録を再試行するか。
+fn icon_retry_due(added: bool, attempts: u32, ticks: u32) -> bool {
+    !added && attempts < ICON_RETRY_LIMIT && ticks.is_multiple_of(ICON_RETRY_TICKS)
+}
 
 struct ComApartment;
 
@@ -65,6 +74,9 @@ struct TrayState {
     control: Control,
     taskbar_created: u32,
     last_click: Cell<Option<Instant>>,
+    icon_added: Cell<bool>,
+    icon_attempts: Cell<u32>,
+    icon_ticks: Cell<u32>,
 }
 
 impl TrayState {
@@ -169,13 +181,36 @@ impl TrayState {
 
     fn add_icon(&self, window: HWND) -> Result<()> {
         // 通知構造体とアイコンは同期API呼出しの間、有効なまま保持する。
-        if unsafe { Shell_NotifyIconW(NIM_ADD, &self.notification(window)) } == 0 {
+        let data = self.notification(window);
+        // 追加に失敗しても、すでに登録されている（時間切れ・表示倍率の変更）なら変更は成功する。
+        let added = unsafe {
+            Shell_NotifyIconW(NIM_ADD, &data) != 0 || Shell_NotifyIconW(NIM_MODIFY, &data) != 0
+        };
+        self.icon_added.set(added);
+        if !added {
             bail!(
                 "{}",
                 locale::text("Windowsのタスクトレイにアイコンを登録できませんでした")
             );
         }
         Ok(())
+    }
+
+    /// 終了監視タイマーのたびに呼び、未登録の間だけ間隔を空けて登録し直す。
+    fn retry_icon(&self, window: HWND) {
+        let ticks = self.icon_ticks.get().wrapping_add(1);
+        self.icon_ticks.set(ticks);
+        let attempts = self.icon_attempts.get();
+        if !icon_retry_due(self.icon_added.get(), attempts, ticks) {
+            return;
+        }
+        self.icon_attempts.set(attempts + 1);
+        // 失敗は最初と打ち切り時だけ記録する。
+        if let Err(error) = self.add_icon(window)
+            && attempts + 1 == ICON_RETRY_LIMIT
+        {
+            eprintln!("{error:#}");
+        }
     }
 }
 
@@ -263,6 +298,9 @@ pub fn run(url: &str, control: Control) -> Result<()> {
         control,
         taskbar_created,
         last_click: Cell::new(None),
+        icon_added: Cell::new(false),
+        icon_attempts: Cell::new(0),
+        icon_ticks: Cell::new(0),
     });
     // Boxのアドレスはウィンドウ破棄まで不変。非表示のトップレベルウィンドウで
     // TaskbarCreatedのブロードキャストも受け取る。
@@ -290,7 +328,10 @@ pub fn run(url: &str, control: Control) -> Result<()> {
         handle,
         state: &state,
     };
-    state.add_icon(window.handle)?;
+    // サインイン直後はタスクバーの準備前のことがある。窓は残し、タイマーと TaskbarCreated で登録し直す。
+    if let Err(error) = state.add_icon(window.handle) {
+        eprintln!("{error:#}");
+    }
     // コールバックなしのタイマーは同じスレッドのメッセージループで処理される。
     if unsafe { SetTimer(window.handle, STOP_TIMER, 200, None) } == 0 {
         return Err(std::io::Error::last_os_error())
@@ -331,6 +372,7 @@ unsafe extern "system" fn window_proc(
         if !pointer.is_null() {
             let state = &*pointer;
             if message == state.taskbar_created {
+                state.icon_attempts.set(0);
                 if let Err(error) = state.add_icon(window) {
                     eprintln!("{error:#}");
                 }
@@ -361,6 +403,8 @@ unsafe extern "system" fn window_proc(
                     if state.control.is_stopped() {
                         EndMenu();
                         PostQuitMessage(0);
+                    } else {
+                        state.retry_icon(window);
                     }
                     return 0;
                 }
@@ -430,4 +474,17 @@ fn load_icon() -> Result<Icon> {
 
 fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(Some(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icon_retry_is_spaced_limited_and_stops_after_success() {
+        assert!(icon_retry_due(false, 0, ICON_RETRY_TICKS));
+        assert!(!icon_retry_due(false, 0, ICON_RETRY_TICKS - 1));
+        assert!(!icon_retry_due(true, 0, ICON_RETRY_TICKS));
+        assert!(!icon_retry_due(false, ICON_RETRY_LIMIT, ICON_RETRY_TICKS));
+    }
 }
